@@ -3,6 +3,12 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const electron_1 = require("electron");
 const api = {
     getSnapshot: () => electron_1.ipcRenderer.invoke('db:snapshot'),
+    pickFolder: (title) => electron_1.ipcRenderer.invoke('projects:pickFolder', title),
+    createProject: (payload) => electron_1.ipcRenderer.invoke('projects:create', payload),
+    openProject: (folderPath) => electron_1.ipcRenderer.invoke('projects:open', folderPath),
+    renameProject: (name) => electron_1.ipcRenderer.invoke('projects:rename', name),
+    moveProject: (destParentFolder) => electron_1.ipcRenderer.invoke('projects:move', destParentFolder),
+    deleteCurrentProject: () => electron_1.ipcRenderer.invoke('projects:deleteCurrent'),
     createColumn: (name, type, config) => electron_1.ipcRenderer.invoke('columns:create', { name, type, config: config ?? null }),
     updateColumn: (id, patch) => electron_1.ipcRenderer.invoke('columns:update', { id, patch }),
     reorderColumns: (orderedIds) => electron_1.ipcRenderer.invoke('columns:reorder', orderedIds),
@@ -15,5 +21,15 @@ const api = {
     createEnumOption: (columnId, label, color) => electron_1.ipcRenderer.invoke('enums:create', { columnId, label, color }),
     updateEnumOption: (id, patch) => electron_1.ipcRenderer.invoke('enums:update', { id, patch }),
     reorderEnumOptions: (columnId, orderedIds) => electron_1.ipcRenderer.invoke('enums:reorder', { columnId, orderedIds }),
+    listDocs: () => electron_1.ipcRenderer.invoke('docs:list'),
+    createDocFile: (parentPath, name) => electron_1.ipcRenderer.invoke('docs:createFile', { parentPath, name }),
+    createDocFolder: (parentPath, name) => electron_1.ipcRenderer.invoke('docs:createFolder', { parentPath, name }),
+    renameDocEntry: (relativePath, newName) => electron_1.ipcRenderer.invoke('docs:rename', { relativePath, newName }),
+    deleteDocEntry: (relativePath) => electron_1.ipcRenderer.invoke('docs:delete', relativePath),
+    moveDocEntry: (sourceRelativePath, destFolderPath) => electron_1.ipcRenderer.invoke('docs:move', { sourceRelativePath, destFolderPath }),
+    copyDocEntry: (sourceRelativePath, destFolderPath) => electron_1.ipcRenderer.invoke('docs:copy', { sourceRelativePath, destFolderPath }),
+    revealDocInExplorer: (relativePath) => electron_1.ipcRenderer.invoke('docs:reveal', relativePath),
+    readDocText: (relativePath) => electron_1.ipcRenderer.invoke('docs:readText', relativePath),
+    writeDocText: (relativePath, content) => electron_1.ipcRenderer.invoke('docs:writeText', { relativePath, content }),
 };
 electron_1.contextBridge.exposeInMainWorld('db', api);

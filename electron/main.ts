@@ -1,20 +1,142 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
-import initSqlJs, { type Database as SqlJsDatabase } from 'sql.js';
+import { app, BrowserWindow, Menu, dialog, ipcMain, shell } from 'electron';
+import initSqlJs, { type Database as SqlJsDatabase, type SqlJsStatic } from 'sql.js';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { ColumnDef, ColumnType, EnumOption, RowRecord } from './types';
+import type { ColumnDef, ColumnType, EnumOption, ProjectInfo, RowRecord, DocEntry } from './types';
+
+interface StoredProject {
+  id: string;
+  name: string;
+  rootPath: string;
+  createdAt: string;
+}
+
+interface ProjectsRegistry {
+  activeId: string | null;
+  projects: StoredProject[];
+}
 
 const userDataPath = app.getPath('userData');
-const dbPath = path.join(userDataPath, 'locomotion.sqlite');
+const registryPath = path.join(userDataPath, 'projects.json');
 const schemaPath = path.join(__dirname, 'schema.sql');
 
+let SQL: SqlJsStatic;
 let db: SqlJsDatabase;
+let activeProject: StoredProject;
+
+function getDocsRoot(): string {
+  const docsRoot = path.resolve(activeProject.rootPath, 'docs');
+  fs.mkdirSync(docsRoot, { recursive: true });
+  return docsRoot;
+}
+
+function resolveInsideDocs(relativePath: string): string {
+  const docsRoot = getDocsRoot();
+  const normalized = relativePath.replace(/^\/+/, '');
+  const resolved = path.resolve(docsRoot, normalized);
+  if (resolved !== docsRoot && !resolved.startsWith(docsRoot + path.sep)) {
+    throw new Error('Path escapes project docs directory');
+  }
+  return resolved;
+}
+
+function toPosixRel(docsRoot: string, fullPath: string): string {
+  return path.relative(docsRoot, fullPath).split(path.sep).join('/');
+}
+
+function sanitizeEntryName(raw: string, isFile: boolean): string {
+  let name = raw.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '-');
+  if (!name) name = isFile ? 'Untitled.md' : 'New Folder';
+  if (isFile && !path.extname(name)) {
+    name = `${name}.md`;
+  }
+  return name;
+}
+
+function nextAvailablePath(targetPath: string): string {
+  if (!fs.existsSync(targetPath)) return targetPath;
+  const dir = path.dirname(targetPath);
+  const ext = path.extname(targetPath);
+  const base = path.basename(targetPath, ext);
+  let i = 1;
+  while (true) {
+    const candidate = path.join(dir, `${base} (${i})${ext}`);
+    if (!fs.existsSync(candidate)) return candidate;
+    i += 1;
+  }
+}
+
+function walkDocs(dir: string, docsRoot: string, out: DocEntry[]) {
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    const stat = fs.statSync(full);
+    const rel = toPosixRel(docsRoot, full);
+    const parentRel = toPosixRel(docsRoot, dir);
+    const isFolder = entry.isDirectory();
+
+    out.push({
+      name: entry.name,
+      relativePath: rel,
+      parentPath: parentRel === '.' ? '' : parentRel,
+      kind: isFolder ? 'folder' : 'file',
+      extension: isFolder ? '' : path.extname(entry.name).toLowerCase(),
+      createdAt: stat.birthtimeMs || stat.ctimeMs,
+      modifiedAt: stat.mtimeMs,
+    });
+
+    if (isFolder) {
+      walkDocs(full, docsRoot, out);
+    }
+  }
+}
+
+function toProjectInfo(p: StoredProject): ProjectInfo {
+  return {
+    ...p,
+    dbPath: path.join(p.rootPath, 'locomotion.sqlite'),
+    docsPath: path.join(p.rootPath, 'docs'),
+  };
+}
+
+function sanitizeFolderName(name: string): string {
+  const cleaned = name
+    .trim()
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
+    .replace(/\s+/g, '-');
+  return cleaned || 'untitled-project';
+}
+
+function loadRegistry(): ProjectsRegistry {
+  try {
+    if (fs.existsSync(registryPath)) {
+      const parsed = JSON.parse(fs.readFileSync(registryPath, 'utf-8')) as ProjectsRegistry;
+      if (Array.isArray(parsed.projects)) {
+        return {
+          activeId: parsed.activeId ?? null,
+          projects: parsed.projects,
+        };
+      }
+    }
+  } catch {
+    // Fall through to default registry
+  }
+  return { activeId: null, projects: [] };
+}
+
+function saveRegistry(registry: ProjectsRegistry) {
+  fs.mkdirSync(userDataPath, { recursive: true });
+  fs.writeFileSync(registryPath, JSON.stringify(registry, null, 2));
+}
 
 function saveDb() {
+  if (!activeProject || !db) return;
+  const info = toProjectInfo(activeProject);
+  fs.mkdirSync(info.rootPath, { recursive: true });
+  fs.mkdirSync(info.docsPath, { recursive: true });
   const data = db.export();
-  fs.mkdirSync(userDataPath, { recursive: true });
-  fs.writeFileSync(dbPath, Buffer.from(data));
+  fs.writeFileSync(info.dbPath, Buffer.from(data));
 }
 
 function queryAll<T>(sql: string, params: Array<string | number | null> = []): T[] {
@@ -34,6 +156,14 @@ function queryGet<T>(sql: string, params: Array<string | number | null> = []): T
 
 function runSql(sql: string, params: Array<string | number | null> = []) {
   db.run(sql, params);
+}
+
+function ensureColumnsConfigColumn() {
+  const cols = queryAll<{ name: string }>('PRAGMA table_info(columns)');
+  if (!cols.some((c) => c.name === 'config')) {
+    runSql('ALTER TABLE columns ADD COLUMN config TEXT');
+    saveDb();
+  }
 }
 
 function seedDefaultsIfEmpty() {
@@ -99,7 +229,60 @@ function seedDefaultsIfEmpty() {
   saveDb();
 }
 
+function openDatabaseForProject(project: StoredProject) {
+  activeProject = project;
+  const info = toProjectInfo(project);
+  fs.mkdirSync(info.rootPath, { recursive: true });
+  fs.mkdirSync(info.docsPath, { recursive: true });
+
+  if (fs.existsSync(info.dbPath)) {
+    db = new SQL.Database(fs.readFileSync(info.dbPath));
+  } else {
+    db = new SQL.Database();
+  }
+
+  runSql('PRAGMA foreign_keys = ON;');
+  db.exec(fs.readFileSync(schemaPath, 'utf-8'));
+  ensureColumnsConfigColumn();
+  seedDefaultsIfEmpty();
+}
+
+function ensureDefaultProject() {
+  const registry = loadRegistry();
+  const legacyDb = path.join(userDataPath, 'locomotion.sqlite');
+
+  if (registry.projects.length === 0) {
+    const defaultRoot = path.join(userDataPath, 'projects', 'default');
+    const created: StoredProject = {
+      id: `proj_${crypto.randomUUID().slice(0, 8)}`,
+      name: 'Locomotion',
+      rootPath: defaultRoot,
+      createdAt: new Date().toISOString(),
+    };
+    fs.mkdirSync(defaultRoot, { recursive: true });
+    fs.mkdirSync(path.join(defaultRoot, 'docs'), { recursive: true });
+
+    const targetDb = path.join(defaultRoot, 'locomotion.sqlite');
+    if (fs.existsSync(legacyDb) && !fs.existsSync(targetDb)) {
+      fs.copyFileSync(legacyDb, targetDb);
+    }
+
+    registry.projects = [created];
+    registry.activeId = created.id;
+    saveRegistry(registry);
+    openDatabaseForProject(created);
+    return;
+  }
+
+  const found =
+    registry.projects.find((p) => p.id === registry.activeId) ?? registry.projects[0];
+  registry.activeId = found.id;
+  saveRegistry(registry);
+  openDatabaseForProject(found);
+}
+
 function getSnapshot() {
+  const registry = loadRegistry();
   const columns = queryAll<ColumnDef>('SELECT * FROM columns ORDER BY position ASC');
   const enumOptions = queryAll<EnumOption>('SELECT * FROM enum_options ORDER BY position ASC');
   const rawRows = queryAll<{
@@ -126,7 +309,13 @@ function getSnapshot() {
     cells: cellMap.get(r.id) ?? {},
   }));
 
-  return { columns, enumOptions, rows };
+  return {
+    project: toProjectInfo(activeProject),
+    projects: registry.projects.map(toProjectInfo),
+    columns,
+    enumOptions,
+    rows,
+  };
 }
 
 function normalizePositions(parentId: string | null) {
@@ -157,8 +346,142 @@ function isDescendant(candidateParentId: string | null, rowId: string): boolean 
   return false;
 }
 
+function moveFolderSafe(src: string, dest: string) {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  try {
+    fs.renameSync(src, dest);
+  } catch {
+    fs.cpSync(src, dest, { recursive: true });
+    fs.rmSync(src, { recursive: true, force: true });
+  }
+}
+
 function registerIpc() {
   ipcMain.handle('db:snapshot', () => getSnapshot());
+
+  ipcMain.handle('projects:pickFolder', async (_, title?: string) => {
+    const win = BrowserWindow.getFocusedWindow();
+    const opts: Electron.OpenDialogOptions = {
+      title: title ?? 'Select folder',
+      properties: ['openDirectory', 'createDirectory'],
+    };
+    const result = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return result.filePaths[0];
+  });
+
+  ipcMain.handle(
+    'projects:create',
+    (_, { name, parentFolder }: { name: string; parentFolder: string }) => {
+      const trimmedName = name.trim() || 'Untitled Project';
+      const rootPath = path.join(parentFolder, sanitizeFolderName(trimmedName));
+      const project: StoredProject = {
+        id: `proj_${crypto.randomUUID().slice(0, 8)}`,
+        name: trimmedName,
+        rootPath,
+        createdAt: new Date().toISOString(),
+      };
+
+      const registry = loadRegistry();
+      registry.projects.push(project);
+      registry.activeId = project.id;
+      saveRegistry(registry);
+
+      openDatabaseForProject(project);
+      return getSnapshot();
+    }
+  );
+
+  ipcMain.handle('projects:open', (_, folderPath: string) => {
+    const resolved = path.resolve(folderPath);
+    const registry = loadRegistry();
+    let existing = registry.projects.find((p) => path.resolve(p.rootPath) === resolved);
+
+    if (!existing) {
+      existing = {
+        id: `proj_${crypto.randomUUID().slice(0, 8)}`,
+        name: path.basename(resolved) || 'Project',
+        rootPath: resolved,
+        createdAt: new Date().toISOString(),
+      };
+      registry.projects.push(existing);
+    }
+
+    registry.activeId = existing.id;
+    saveRegistry(registry);
+
+    openDatabaseForProject(existing);
+    return getSnapshot();
+  });
+
+  ipcMain.handle('projects:rename', (_, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return getSnapshot();
+    const registry = loadRegistry();
+    const target = registry.projects.find((p) => p.id === activeProject.id);
+    if (target) {
+      target.name = trimmed;
+      activeProject = target;
+      saveRegistry(registry);
+    }
+    return getSnapshot();
+  });
+
+  ipcMain.handle('projects:move', (_, destParentFolder: string) => {
+    const oldRoot = path.resolve(activeProject.rootPath);
+    const newRoot = path.join(
+      path.resolve(destParentFolder),
+      sanitizeFolderName(activeProject.name)
+    );
+    if (oldRoot === newRoot) return getSnapshot();
+
+    saveDb();
+    moveFolderSafe(oldRoot, newRoot);
+
+    const registry = loadRegistry();
+    const target = registry.projects.find((p) => p.id === activeProject.id);
+    if (target) {
+      target.rootPath = newRoot;
+      activeProject = target;
+      saveRegistry(registry);
+    }
+
+    openDatabaseForProject(activeProject);
+    return getSnapshot();
+  });
+
+  ipcMain.handle('projects:deleteCurrent', () => {
+    const deletingId = activeProject.id;
+    const deletingRoot = activeProject.rootPath;
+
+    saveDb();
+    if (fs.existsSync(deletingRoot)) {
+      fs.rmSync(deletingRoot, { recursive: true, force: true });
+    }
+
+    const registry = loadRegistry();
+    registry.projects = registry.projects.filter((p) => p.id !== deletingId);
+
+    if (registry.projects.length === 0) {
+      const fallbackRoot = path.join(userDataPath, 'projects', 'default');
+      const fallback: StoredProject = {
+        id: `proj_${crypto.randomUUID().slice(0, 8)}`,
+        name: 'Locomotion',
+        rootPath: fallbackRoot,
+        createdAt: new Date().toISOString(),
+      };
+      registry.projects = [fallback];
+      registry.activeId = fallback.id;
+      saveRegistry(registry);
+      openDatabaseForProject(fallback);
+    } else {
+      registry.activeId = registry.projects[0].id;
+      saveRegistry(registry);
+      openDatabaseForProject(registry.projects[0]);
+    }
+
+    return getSnapshot();
+  });
 
   ipcMain.handle(
     'columns:create',
@@ -373,12 +696,131 @@ function registerIpc() {
       saveDb();
     }
   );
+
+  ipcMain.handle('docs:list', () => {
+    const docsRoot = getDocsRoot();
+    const out: DocEntry[] = [];
+    walkDocs(docsRoot, docsRoot, out);
+    return out;
+  });
+
+  ipcMain.handle(
+    'docs:createFile',
+    (_, { parentPath, name }: { parentPath: string; name: string }) => {
+      const docsRoot = getDocsRoot();
+      const parentDir = resolveInsideDocs(parentPath || '');
+      fs.mkdirSync(parentDir, { recursive: true });
+      const safeName = sanitizeEntryName(name, true);
+      const target = nextAvailablePath(path.join(parentDir, safeName));
+      const title = path.basename(target, path.extname(target));
+      fs.writeFileSync(target, `# ${title}\n\n`, 'utf-8');
+      return toPosixRel(docsRoot, target);
+    }
+  );
+
+  ipcMain.handle(
+    'docs:createFolder',
+    (_, { parentPath, name }: { parentPath: string; name: string }) => {
+      const docsRoot = getDocsRoot();
+      const parentDir = resolveInsideDocs(parentPath || '');
+      fs.mkdirSync(parentDir, { recursive: true });
+      const safeName = sanitizeEntryName(name, false);
+      const target = nextAvailablePath(path.join(parentDir, safeName));
+      fs.mkdirSync(target, { recursive: true });
+      return toPosixRel(docsRoot, target);
+    }
+  );
+
+  ipcMain.handle(
+    'docs:rename',
+    (_, { relativePath, newName }: { relativePath: string; newName: string }) => {
+      const docsRoot = getDocsRoot();
+      const src = resolveInsideDocs(relativePath);
+      const isFile = fs.statSync(src).isFile();
+      const safeName = sanitizeEntryName(newName, isFile);
+      const dest = path.join(path.dirname(src), safeName);
+      if (src !== dest) {
+        if (fs.existsSync(dest)) {
+          throw new Error('A file or folder with that name already exists.');
+        }
+        fs.renameSync(src, dest);
+      }
+      return toPosixRel(docsRoot, dest);
+    }
+  );
+
+  ipcMain.handle('docs:delete', (_, relativePath: string) => {
+    const target = resolveInsideDocs(relativePath);
+    fs.rmSync(target, { recursive: true, force: true });
+  });
+
+  ipcMain.handle(
+    'docs:move',
+    (
+      _,
+      { sourceRelativePath, destFolderPath }: { sourceRelativePath: string; destFolderPath: string }
+    ) => {
+      const docsRoot = getDocsRoot();
+      const src = resolveInsideDocs(sourceRelativePath);
+      const destDir = resolveInsideDocs(destFolderPath || '');
+      fs.mkdirSync(destDir, { recursive: true });
+
+      const dest = nextAvailablePath(path.join(destDir, path.basename(src)));
+      if (dest === src || dest.startsWith(src + path.sep)) {
+        return toPosixRel(docsRoot, src);
+      }
+      fs.renameSync(src, dest);
+      return toPosixRel(docsRoot, dest);
+    }
+  );
+
+  ipcMain.handle(
+    'docs:copy',
+    (
+      _,
+      { sourceRelativePath, destFolderPath }: { sourceRelativePath: string; destFolderPath: string }
+    ) => {
+      const docsRoot = getDocsRoot();
+      const src = resolveInsideDocs(sourceRelativePath);
+      const destDir = resolveInsideDocs(destFolderPath || '');
+      fs.mkdirSync(destDir, { recursive: true });
+
+      const dest = nextAvailablePath(path.join(destDir, path.basename(src)));
+      fs.cpSync(src, dest, { recursive: true });
+      return toPosixRel(docsRoot, dest);
+    }
+  );
+
+  ipcMain.handle('docs:reveal', async (_, relativePath: string) => {
+    const target = relativePath ? resolveInsideDocs(relativePath) : getDocsRoot();
+    if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
+      await shell.openPath(target);
+    } else {
+      shell.showItemInFolder(target);
+    }
+  });
+
+  ipcMain.handle('docs:readText', (_, relativePath: string) => {
+    const target = resolveInsideDocs(relativePath);
+    return fs.readFileSync(target, 'utf-8');
+  });
+
+  ipcMain.handle(
+    'docs:writeText',
+    (_, { relativePath, content }: { relativePath: string; content: string }) => {
+      const target = resolveInsideDocs(relativePath);
+      fs.writeFileSync(target, content, 'utf-8');
+    }
+  );
 }
 
 function createWindow() {
+  Menu.setApplicationMenu(null);
+
   const win = new BrowserWindow({
     width: 1180,
     height: 760,
+    autoHideMenuBar: true,
     backgroundColor: '#191919',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -392,38 +834,13 @@ function createWindow() {
   } else {
     win.loadFile(path.join(__dirname, '../dist/index.html'));
   }
-  /*
-  if (process.env.VITE_DEV_SERVER_URL || !app.isPackaged) {
-    win.loadURL('http://localhost:5173');
-  } else {
-    win.loadFile(path.join(__dirname, '../dist/index.html'));
-  }
-  */
-}
-
-function ensureColumnsConfigColumn() {
-  const cols = queryAll<{ name: string }>('PRAGMA table_info(columns)');
-  if (!cols.some((c) => c.name === 'config')) {
-    runSql('ALTER TABLE columns ADD COLUMN config TEXT');
-    saveDb();
-  }
 }
 
 async function initDatabase() {
-  const SQL = await initSqlJs({
+  SQL = await initSqlJs({
     locateFile: (file) => path.join(path.dirname(require.resolve('sql.js')), file),
   });
-
-  if (fs.existsSync(dbPath)) {
-    db = new SQL.Database(fs.readFileSync(dbPath));
-  } else {
-    db = new SQL.Database();
-  }
-
-  runSql('PRAGMA foreign_keys = ON;');
-  db.exec(fs.readFileSync(schemaPath, 'utf-8'));
-  ensureColumnsConfigColumn();
-  seedDefaultsIfEmpty();
+  ensureDefaultProject();
 }
 
 app.whenReady().then(async () => {
