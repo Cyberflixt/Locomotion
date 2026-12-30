@@ -2,11 +2,20 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { CheckSquare, Hash, ListFilter, Percent, Trash2, Type } from 'lucide-react';
-import type { ColumnConfig, ColumnDef, ColumnType, ProgressDisplayMode } from '../types';
+import { Calendar, CheckSquare, Hash, ListFilter, Percent, Trash2, Type } from 'lucide-react';
+import type {
+    ColumnConfig,
+    ColumnDef,
+    ColumnType,
+    DateFormatMode,
+    DateShowMode,
+    ProgressDisplayMode,
+} from '../types';
 
 export const DEFAULT_PROGRESS_START = '#ef4444';
 export const DEFAULT_PROGRESS_END = '#3b82f6';
+export const DEFAULT_DATE_SHOW: DateShowMode = 'target';
+export const DEFAULT_DATE_FORMAT: DateFormatMode = 'local';
 
 const TYPE_META: Array<{ type: ColumnType; label: string; icon: React.ReactNode }> = [
     { type: 'text', label: 'Text', icon: <Type className="h-3.5 w-3.5" /> },
@@ -14,6 +23,7 @@ const TYPE_META: Array<{ type: ColumnType; label: string; icon: React.ReactNode 
     { type: 'enum', label: 'Enum', icon: <ListFilter className="h-3.5 w-3.5" /> },
     { type: 'checkbox', label: 'Checkbox', icon: <CheckSquare className="h-3.5 w-3.5" /> },
     { type: 'progress', label: 'Progress', icon: <Percent className="h-3.5 w-3.5" /> },
+    { type: 'date', label: 'Date', icon: <Calendar className="h-3.5 w-3.5" /> },
 ];
 
 export function parseColumnConfig(raw?: string | null): ColumnConfig {
@@ -114,6 +124,8 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
     const activeDisplayMode: ProgressDisplayMode = parsedConfig.displayMode ?? 'bar-text';
     const activeStartColor = parsedConfig.startColor ?? DEFAULT_PROGRESS_START;
     const activeEndColor = parsedConfig.endColor ?? DEFAULT_PROGRESS_END;
+    const activeDateShow: DateShowMode = parsedConfig.dateShow ?? DEFAULT_DATE_SHOW;
+    const activeDateFormat: DateFormatMode = parsedConfig.dateFormat ?? DEFAULT_DATE_FORMAT;
 
     const commitName = async () => {
         const trimmed = draftName.trim();
@@ -186,7 +198,12 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
                                                     startColor: activeStartColor,
                                                     endColor: activeEndColor,
                                                 }
-                                                : null;
+                                                : item.type === 'date'
+                                                    ? {
+                                                        dateShow: activeDateShow,
+                                                        dateFormat: activeDateFormat,
+                                                    }
+                                                    : null;
                                         await onUpdate({ type: item.type, config: nextConfig });
                                         if (item.type !== 'progress') setMenuOpen(false);
                                     }}
@@ -200,6 +217,64 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
                                 </button>
                             ))}
                         </div>
+
+                        {column.type === 'date' && (
+                            <div className="mt-2.5 space-y-2 border-t border-white/10 pt-2.5">
+                                <div>
+                                    <div className="mb-1 text-[11px] text-neutral-400">Show</div>
+                                    <div className="grid grid-cols-2 gap-1">
+                                        {(
+                                            [
+                                                ['target', 'Target date'],
+                                                ['remaining', 'Remaining time'],
+                                            ] as Array<[DateShowMode, string]>
+                                        ).map(([mode, label]) => (
+                                            <button
+                                                key={mode}
+                                                type="button"
+                                                onClick={() =>
+                                                    onUpdate({
+                                                        config: {
+                                                            ...parsedConfig,
+                                                            dateShow: mode,
+                                                            dateFormat: activeDateFormat,
+                                                        },
+                                                    })
+                                                }
+                                                className={`rounded px-1.5 py-1 text-[11px] ${activeDateShow === mode
+                                                    ? 'bg-sky-500/25 text-sky-300 ring-1 ring-sky-400/50'
+                                                    : 'bg-[#191b1f] text-neutral-300 hover:bg-white/10'
+                                                    }`}
+                                            >
+                                                {label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <div className="mb-1 text-[11px] text-neutral-400">Date format</div>
+                                    <select
+                                        value={activeDateFormat}
+                                        onChange={(e) =>
+                                            onUpdate({
+                                                config: {
+                                                    ...parsedConfig,
+                                                    dateShow: activeDateShow,
+                                                    dateFormat: e.target.value as DateFormatMode,
+                                                },
+                                            })
+                                        }
+                                        className="w-full rounded border border-white/15 bg-[#191b1f] px-2 py-1 text-xs text-neutral-100 outline-none focus:border-sky-400"
+                                    >
+                                        <option value="local">Local</option>
+                                        <option value="DD/MM/YYYY">DD/MM/YYYY</option>
+                                        <option value="MM/DD/YYYY">MM/DD/YYYY</option>
+                                        <option value="YYYY/MM/DD">YYYY/MM/DD</option>
+                                    </select>
+                                </div>
+                            </div>
+                        )}
 
                         {column.type === 'progress' && (
                             <div className="mt-2.5 space-y-2 border-t border-white/10 pt-2.5">
