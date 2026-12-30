@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ChevronDown, ChevronRight, GripVertical, Plus } from 'lucide-react';
 import type { ColumnConfig, ColumnDef, DropIntent, EnumOption, RowRecord } from '../types';
 import { EnumPopover } from './EnumPopover';
-import { parseColumnConfig } from './ColumnHeader';
+import { DEFAULT_PROGRESS_END, DEFAULT_PROGRESS_START, parseColumnConfig } from './ColumnHeader';
 
 interface RowItemProps {
     row: RowRecord;
@@ -172,7 +172,11 @@ export const RowItem: React.FC<RowItemProps> = ({
                                         return <span className="text-xs text-neutral-500">—</span>;
                                     }
                                     const pct = Math.round((stats.checked / stats.total) * 100);
-                                    const mode = parseColumnConfig(col.config).displayMode ?? 'bar-text';
+                                    //const mode = parseColumnConfig(col.config).displayMode ?? 'bar-text';
+                                    const cfg = parseColumnConfig(col.config);
+                                    const mode = cfg.displayMode ?? 'bar-text';
+                                    const startColor = cfg.startColor ?? DEFAULT_PROGRESS_START;
+                                    const endColor = cfg.endColor ?? DEFAULT_PROGRESS_END;
 
                                     if (mode === 'text') {
                                         return (
@@ -189,7 +193,13 @@ export const RowItem: React.FC<RowItemProps> = ({
                                         <div className="relative h-5 w-full overflow-hidden rounded bg-[var(--progress-track-color)]">
                                             <div
                                                 className="progress-bar-fill h-full"
-                                                style={{ '--progress': pct } as React.CSSProperties}
+                                                style={
+                                                    {
+                                                        '--progress': pct,
+                                                        '--progress-start-color': startColor,
+                                                        '--progress-end-color': endColor,
+                                                    } as React.CSSProperties
+                                                }
                                             />
                                             {mode === 'bar-text' && (
                                                 <span className="absolute inset-0 flex items-center justify-center text-[11px] font-medium tabular-nums text-white drop-shadow">

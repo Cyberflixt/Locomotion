@@ -5,6 +5,9 @@ import { CSS } from '@dnd-kit/utilities';
 import { CheckSquare, Hash, ListFilter, Percent, Trash2, Type } from 'lucide-react';
 import type { ColumnConfig, ColumnDef, ColumnType, ProgressDisplayMode } from '../types';
 
+export const DEFAULT_PROGRESS_START = '#ef4444';
+export const DEFAULT_PROGRESS_END = '#3b82f6';
+
 const TYPE_META: Array<{ type: ColumnType; label: string; icon: React.ReactNode }> = [
     { type: 'text', label: 'Text', icon: <Type className="h-3.5 w-3.5" /> },
     { type: 'number', label: 'Number', icon: <Hash className="h-3.5 w-3.5" /> },
@@ -109,6 +112,8 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
     const parsedConfig = useMemo(() => parseColumnConfig(column.config), [column.config]);
     const activeSourceId = parsedConfig.sourceColumnId ?? checkboxColumns[0]?.id ?? '';
     const activeDisplayMode: ProgressDisplayMode = parsedConfig.displayMode ?? 'bar-text';
+    const activeStartColor = parsedConfig.startColor ?? DEFAULT_PROGRESS_START;
+    const activeEndColor = parsedConfig.endColor ?? DEFAULT_PROGRESS_END;
 
     const commitName = async () => {
         const trimmed = draftName.trim();
@@ -178,6 +183,8 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
                                                 ? {
                                                     sourceColumnId: activeSourceId || undefined,
                                                     displayMode: activeDisplayMode,
+                                                    startColor: activeStartColor,
+                                                    endColor: activeEndColor,
                                                 }
                                                 : null;
                                         await onUpdate({ type: item.type, config: nextConfig });
@@ -252,6 +259,51 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
                                                 {label}
                                             </button>
                                         ))}
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <div className="mb-1 text-[11px] text-neutral-400">Bar colors</div>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <label className="flex items-center justify-between gap-2 rounded border border-white/15 bg-[#191b1f] px-2 py-1 text-[11px] text-neutral-200">
+                                            <span>0%</span>
+                                            <input
+                                                type="color"
+                                                value={activeStartColor}
+                                                onChange={(e) =>
+                                                    onUpdate({
+                                                        config: {
+                                                            ...parsedConfig,
+                                                            sourceColumnId: activeSourceId || undefined,
+                                                            displayMode: activeDisplayMode,
+                                                            startColor: e.target.value,
+                                                            endColor: activeEndColor,
+                                                        },
+                                                    })
+                                                }
+                                                className="h-5 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
+                                            />
+                                        </label>
+
+                                        <label className="flex items-center justify-between gap-2 rounded border border-white/15 bg-[#191b1f] px-2 py-1 text-[11px] text-neutral-200">
+                                            <span>100%</span>
+                                            <input
+                                                type="color"
+                                                value={activeEndColor}
+                                                onChange={(e) =>
+                                                    onUpdate({
+                                                        config: {
+                                                            ...parsedConfig,
+                                                            sourceColumnId: activeSourceId || undefined,
+                                                            displayMode: activeDisplayMode,
+                                                            startColor: activeStartColor,
+                                                            endColor: e.target.value,
+                                                        },
+                                                    })
+                                                }
+                                                className="h-5 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
+                                            />
+                                        </label>
                                     </div>
                                 </div>
                             </div>

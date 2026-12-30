@@ -5,6 +5,8 @@ export type ProgressDisplayMode = 'text' | 'bar' | 'bar-text';
 export interface ColumnConfig {
   sourceColumnId?: string;
   displayMode?: ProgressDisplayMode;
+  startColor?: string;
+  endColor?: string;
 }
 
 export interface ColumnDef {
