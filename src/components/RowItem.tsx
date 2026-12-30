@@ -92,11 +92,15 @@ export const RowItem: React.FC<RowItemProps> = ({
                             {colIndex === 0 && (
                                 <div
                                     onClick={(e) => e.stopPropagation()}
-                                    className="mr-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+                                    className={`mr-1 flex items-center gap-0.5 transition-opacity group-hover:opacity-100 ${isSelected ? 'opacity-100' : 'opacity-0'
+                                        }`}
                                 >
                                     <button
                                         type="button"
-                                        onClick={() => onCreateSubitem(row.id)}
+                                        onClick={(e) => {
+                                            e.currentTarget.blur();
+                                            onCreateSubitem(row.id);
+                                        }}
                                         className="rounded p-0.5 text-neutral-400 hover:bg-white/10 hover:text-white"
                                         title="Add sub-item"
                                     >
@@ -114,7 +118,7 @@ export const RowItem: React.FC<RowItemProps> = ({
                                         type="checkbox"
                                         checked={isSelected}
                                         onChange={() => onToggleSelect(row.id)}
-                                        className="h-3.5 w-3.5 cursor-pointer accent-sky-500"
+                                        className="accent-sky-500"
                                         title="Select row"
                                     />
                                 </div>

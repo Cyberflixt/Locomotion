@@ -1,7 +1,10 @@
-to rebuild
+# LocoMotion
+A simple nested list tools based on databases
+
+### To Build
 
 npm run build
 
-to run
+### To Run
 
 ./start.sh
