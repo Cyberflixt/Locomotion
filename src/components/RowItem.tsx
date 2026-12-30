@@ -1,8 +1,86 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight, GripVertical, Plus } from 'lucide-react';
-import type { ColumnConfig, ColumnDef, DropIntent, EnumOption, RowRecord } from '../types';
+import type {
+    ColumnDef,
+    DropIntent,
+    EnumOption,
+    RowRecord,
+    DateFormatMode,
+    DateShowMode,
+} from '../types';
 import { EnumPopover } from './EnumPopover';
-import { DEFAULT_PROGRESS_END, DEFAULT_PROGRESS_START, parseColumnConfig } from './ColumnHeader';
+import {
+    DEFAULT_PROGRESS_END,
+    DEFAULT_PROGRESS_START,
+    parseColumnConfig,
+    DEFAULT_DATE_FORMAT,
+    DEFAULT_DATE_SHOW,
+} from './ColumnHeader';
+
+function parseIsoDateLocal(iso: string): Date | null {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+    if (!match) return null;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const d = new Date(year, month - 1, day);
+    if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+        return null;
+    }
+    return d;
+}
+
+function formatDateValue(iso: string, format: DateFormatMode): string {
+    const d = parseIsoDateLocal(iso);
+    if (!d) return iso;
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy = String(d.getFullYear());
+
+    switch (format) {
+        case 'DD/MM/YYYY':
+            return `${dd}/${mm}/${yyyy}`;
+        case 'MM/DD/YYYY':
+            return `${mm}/${dd}/${yyyy}`;
+        case 'YYYY/MM/DD':
+            return `${yyyy}/${mm}/${dd}`;
+        case 'local':
+        default:
+            return d.toLocaleDateString();
+    }
+}
+
+function formatRemainingDeadline(iso: string): { label: string; toneClass: string } | null {
+    const target = parseIsoDateLocal(iso);
+    if (!target) return null;
+
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const msPerDay = 86_400_000;
+    const diffDays = Math.round((target.getTime() - today.getTime()) / msPerDay);
+
+    if (diffDays === 0) {
+        return { label: 'Due today', toneClass: 'text-amber-300' };
+    }
+    if (diffDays > 0) {
+        const label =
+            diffDays >= 30
+                ? `${Math.floor(diffDays / 30)}mo left`
+                : diffDays >= 7
+                    ? `${Math.floor(diffDays / 7)}w ${diffDays % 7}d left`
+                    : `${diffDays}d left`;
+        return { label, toneClass: 'text-sky-300' };
+    }
+
+    const overdueDays = Math.abs(diffDays);
+    const label =
+        overdueDays >= 30
+            ? `${Math.floor(overdueDays / 30)}mo overdue`
+            : overdueDays >= 7
+                ? `${Math.floor(overdueDays / 7)}w ${overdueDays % 7}d overdue`
+                : `${overdueDays}d overdue`;
+    return { label, toneClass: 'text-rose-400' };
+}
 
 interface RowItemProps {
     row: RowRecord;
@@ -82,6 +160,8 @@ export const RowItem: React.FC<RowItemProps> = ({
                             } else if (col.type === 'enum') {
                                 const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
                                 setOpenEnum((prev) => (prev?.colId === col.id ? null : { colId: col.id, rect }));
+                            } else if (col.type === 'progress') {
+                                return;
                             } else {
                                 setEditingCell({ colId: col.id, draft: rawValue ?? '' });
                             }
@@ -150,7 +230,7 @@ export const RowItem: React.FC<RowItemProps> = ({
                                     type="checkbox"
                                     checked={rawValue === '1'}
                                     onChange={() => { }}
-                                    className="pointer-events-none h-4 w-4 accent-sky-500"
+                                    className="pointer-events-none accent-sky-500"
                                 />
                             ) : col.type === 'enum' ? (
                                 (() => {
@@ -172,7 +252,6 @@ export const RowItem: React.FC<RowItemProps> = ({
                                         return <span className="text-xs text-neutral-500">—</span>;
                                     }
                                     const pct = Math.round((stats.checked / stats.total) * 100);
-                                    //const mode = parseColumnConfig(col.config).displayMode ?? 'bar-text';
                                     const cfg = parseColumnConfig(col.config);
                                     const mode = cfg.displayMode ?? 'bar-text';
                                     const startColor = cfg.startColor ?? DEFAULT_PROGRESS_START;
@@ -209,6 +288,83 @@ export const RowItem: React.FC<RowItemProps> = ({
                                         </div>
                                     );
                                 })()
+                            ) : col.type === 'date' ? (
+                                isEditing ? (
+                                    <div
+                                        className="flex w-full items-center gap-1"
+                                        onClick={(e) => e.stopPropagation()}
+                                    >
+                                        <input
+                                            autoFocus
+                                            type="date"
+                                            value={editingCell.draft}
+                                            onChange={(e) =>
+                                                setEditingCell({ colId: col.id, draft: e.target.value })
+                                            }
+                                            onBlur={() => {
+                                                onSetCell(row.id, col.id, editingCell.draft || null);
+                                                setEditingCell(null);
+                                            }}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter') {
+                                                    onSetCell(row.id, col.id, editingCell.draft || null);
+                                                    setEditingCell(null);
+                                                } else if (e.key === 'Escape') {
+                                                    setEditingCell(null);
+                                                }
+                                            }}
+                                            className="w-full rounded bg-white/10 px-1.5 py-0.5 text-xs text-white outline-none ring-1 ring-sky-400"
+                                        />
+                                        {editingCell.draft && (
+                                            <button
+                                                type="button"
+                                                onMouseDown={(e) => e.preventDefault()}
+                                                onClick={() => {
+                                                    onSetCell(row.id, col.id, null);
+                                                    setEditingCell(null);
+                                                }}
+                                                className="rounded px-1 py-0.5 text-[11px] text-neutral-400 hover:bg-white/10 hover:text-white"
+                                                title="Clear date"
+                                            >
+                                                ×
+                                            </button>
+                                        )}
+                                    </div>
+                                ) : !rawValue ? (
+                                    <span className="text-xs text-neutral-500">No date</span>
+                                ) : (
+                                    (() => {
+                                        const cfg = parseColumnConfig(col.config);
+                                        const showMode: DateShowMode = cfg.dateShow ?? DEFAULT_DATE_SHOW;
+                                        const dateFormat: DateFormatMode =
+                                            cfg.dateFormat ?? DEFAULT_DATE_FORMAT;
+
+                                        if (showMode === 'remaining') {
+                                            const rem = formatRemainingDeadline(rawValue);
+                                            if (!rem) {
+                                                return (
+                                                    <span className="text-xs text-neutral-300">
+                                                        {rawValue}
+                                                    </span>
+                                                );
+                                            }
+                                            return (
+                                                <span
+                                                    className={`text-xs font-medium tabular-nums ${rem.toneClass}`}
+                                                    title={formatDateValue(rawValue, dateFormat)}
+                                                >
+                                                    {rem.label}
+                                                </span>
+                                            );
+                                        }
+
+                                        return (
+                                            <span className="text-xs tabular-nums text-neutral-200">
+                                                {formatDateValue(rawValue, dateFormat)}
+                                            </span>
+                                        );
+                                    })()
+                                )
                             ) : isEditing ? (
                                 <input
                                     autoFocus

@@ -6,7 +6,7 @@ import path from 'path';
 import type { ColumnDef, ColumnType, EnumOption, RowRecord } from './types';
 
 const userDataPath = app.getPath('userData');
-const dbPath = path.join(userDataPath, 'Locomotion.sqlite');
+const dbPath = path.join(userDataPath, 'locomotion.sqlite');
 const schemaPath = path.join(__dirname, 'schema.sql');
 
 let db: SqlJsDatabase;

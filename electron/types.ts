@@ -1,12 +1,18 @@
-export type ColumnType = 'text' | 'number' | 'enum' | 'checkbox' | 'progress';
+export type ColumnType = 'text' | 'number' | 'enum' | 'checkbox' | 'progress' | 'date';
 
 export type ProgressDisplayMode = 'text' | 'bar' | 'bar-text';
+
+export type DateShowMode = 'target' | 'remaining';
+
+export type DateFormatMode = 'local' | 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY/MM/DD';
 
 export interface ColumnConfig {
   sourceColumnId?: string;
   displayMode?: ProgressDisplayMode;
   startColor?: string;
   endColor?: string;
+  dateShow?: DateShowMode;
+  dateFormat?: DateFormatMode;
 }
 
 export interface ColumnDef {

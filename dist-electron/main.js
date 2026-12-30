@@ -9,7 +9,7 @@ const crypto_1 = __importDefault(require("crypto"));
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const userDataPath = electron_1.app.getPath('userData');
-const dbPath = path_1.default.join(userDataPath, 'Locomotion.sqlite');
+const dbPath = path_1.default.join(userDataPath, 'locomotion.sqlite');
 const schemaPath = path_1.default.join(__dirname, 'schema.sql');
 let db;
 function saveDb() {
