@@ -1,32 +1,48 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { CheckSquare, Hash, ListFilter, Trash2, Type } from 'lucide-react';
-import type { ColumnDef, ColumnType } from '../types';
+import { CheckSquare, Hash, ListFilter, Percent, Trash2, Type } from 'lucide-react';
+import type { ColumnConfig, ColumnDef, ColumnType, ProgressDisplayMode } from '../types';
 
 const TYPE_META: Array<{ type: ColumnType; label: string; icon: React.ReactNode }> = [
     { type: 'text', label: 'Text', icon: <Type className="h-3.5 w-3.5" /> },
     { type: 'number', label: 'Number', icon: <Hash className="h-3.5 w-3.5" /> },
     { type: 'enum', label: 'Enum', icon: <ListFilter className="h-3.5 w-3.5" /> },
     { type: 'checkbox', label: 'Checkbox', icon: <CheckSquare className="h-3.5 w-3.5" /> },
+    { type: 'progress', label: 'Progress', icon: <Percent className="h-3.5 w-3.5" /> },
 ];
 
+export function parseColumnConfig(raw?: string | null): ColumnConfig {
+    if (!raw) return {};
+    try {
+        return JSON.parse(raw) as ColumnConfig;
+    } catch {
+        return {};
+    }
+}
+
 function computeColumnMenuPos(rect: DOMRect) {
-    const menuWidth = 224;
+    const menuWidth = 240;
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
     return { left, top: rect.bottom + 6 };
 }
 
 interface ColumnHeaderProps {
     column: ColumnDef;
+    checkboxColumns: ColumnDef[];
     canDelete: boolean;
-    onUpdate: (patch: { name?: string; type?: ColumnType }) => Promise<void>;
+    onUpdate: (patch: {
+        name?: string;
+        type?: ColumnType;
+        config?: ColumnConfig | null;
+    }) => Promise<void>;
     onDelete: () => Promise<void>;
 }
 
 export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
     column,
+    checkboxColumns,
     canDelete,
     onUpdate,
     onDelete,
@@ -90,6 +106,9 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
     };
 
     const activeMeta = TYPE_META.find((t) => t.type === column.type) ?? TYPE_META[0];
+    const parsedConfig = useMemo(() => parseColumnConfig(column.config), [column.config]);
+    const activeSourceId = parsedConfig.sourceColumnId ?? checkboxColumns[0]?.id ?? '';
+    const activeDisplayMode: ProgressDisplayMode = parsedConfig.displayMode ?? 'bar-text';
 
     const commitName = async () => {
         const trimmed = draftName.trim();
@@ -104,7 +123,7 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
         <th
             ref={setNodeRef}
             style={style}
-            className="relative border-b border-r border-white/10 bg-[#1f1f1f] px-3 py-2 text-left text-xs font-medium text-neutral-300 select-none"
+            className="relative select-none border-b border-r border-white/10 bg-[#1f1f1f] px-3 py-2 text-left text-xs font-medium text-neutral-300"
         >
             <div
                 ref={triggerRef}
@@ -129,9 +148,9 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
                         style={{ left: menuPos.left, top: menuPos.top }}
                         onMouseDown={(e) => e.stopPropagation()}
                         onClick={(e) => e.stopPropagation()}
-                        className="fixed z-[100] w-56 rounded-lg border border-white/15 bg-[#25282e] p-2 shadow-2xl"
+                        className="fixed z-[100] w-60 rounded-lg border border-white/15 bg-[#25282e] p-2.5 shadow-2xl"
                     >
-                        <div className="mb-2">
+                        <div className="mb-2.5">
                             <div className="mb-1 text-[11px] text-neutral-400">Rename column</div>
                             <input
                                 value={draftName}
@@ -154,12 +173,19 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
                                     key={item.type}
                                     type="button"
                                     onClick={async () => {
-                                        await onUpdate({ type: item.type });
-                                        setMenuOpen(false);
+                                        const nextConfig: ColumnConfig | null =
+                                            item.type === 'progress'
+                                                ? {
+                                                    sourceColumnId: activeSourceId || undefined,
+                                                    displayMode: activeDisplayMode,
+                                                }
+                                                : null;
+                                        await onUpdate({ type: item.type, config: nextConfig });
+                                        if (item.type !== 'progress') setMenuOpen(false);
                                     }}
                                     className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs ${column.type === item.type
-                                            ? 'bg-sky-500/20 text-sky-300'
-                                            : 'text-neutral-200 hover:bg-white/10'
+                                        ? 'bg-sky-500/20 text-sky-300'
+                                        : 'text-neutral-200 hover:bg-white/10'
                                         }`}
                                 >
                                     {item.icon}
@@ -168,6 +194,69 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
                             ))}
                         </div>
 
+                        {column.type === 'progress' && (
+                            <div className="mt-2.5 space-y-2 border-t border-white/10 pt-2.5">
+                                <div>
+                                    <div className="mb-1 text-[11px] text-neutral-400">Checkbox column</div>
+                                    <select
+                                        value={activeSourceId}
+                                        onChange={(e) =>
+                                            onUpdate({
+                                                config: {
+                                                    ...parsedConfig,
+                                                    sourceColumnId: e.target.value || undefined,
+                                                    displayMode: activeDisplayMode,
+                                                },
+                                            })
+                                        }
+                                        className="w-full rounded border border-white/15 bg-[#191b1f] px-2 py-1 text-xs text-neutral-100 outline-none focus:border-sky-400"
+                                    >
+                                        {checkboxColumns.length === 0 && (
+                                            <option value="">No checkbox columns</option>
+                                        )}
+                                        {checkboxColumns.map((c) => (
+                                            <option key={c.id} value={c.id}>
+                                                {c.name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <div className="mb-1 text-[11px] text-neutral-400">Display style</div>
+                                    <div className="grid grid-cols-3 gap-1">
+                                        {(
+                                            [
+                                                ['text', 'Text'],
+                                                ['bar', 'Bar'],
+                                                ['bar-text', 'Both'],
+                                            ] as Array<[ProgressDisplayMode, string]>
+                                        ).map(([mode, label]) => (
+                                            <button
+                                                key={mode}
+                                                type="button"
+                                                onClick={() =>
+                                                    onUpdate({
+                                                        config: {
+                                                            ...parsedConfig,
+                                                            sourceColumnId: activeSourceId || undefined,
+                                                            displayMode: mode,
+                                                        },
+                                                    })
+                                                }
+                                                className={`rounded px-1.5 py-1 text-[11px] ${activeDisplayMode === mode
+                                                    ? 'bg-sky-500/25 text-sky-300 ring-1 ring-sky-400/50'
+                                                    : 'bg-[#191b1f] text-neutral-300 hover:bg-white/10'
+                                                    }`}
+                                            >
+                                                {label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
                         {canDelete && (
                             <button
                                 type="button"
@@ -175,7 +264,7 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
                                     setMenuOpen(false);
                                     await onDelete();
                                 }}
-                                className="mt-2 flex w-full items-center gap-2 rounded border-t border-white/10 px-2 pt-2 py-1 text-xs text-rose-400 hover:bg-rose-500/10"
+                                className="mt-2.5 flex w-full items-center gap-2 rounded border-t border-white/10 px-2 pt-2 py-1 text-xs text-rose-400 hover:bg-rose-500/10"
                             >
                                 <Trash2 className="h-3.5 w-3.5" />
                                 <span>Delete column</span>

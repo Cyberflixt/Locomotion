@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight, GripVertical, Plus } from 'lucide-react';
-import type { ColumnDef, DropIntent, EnumOption, RowRecord } from '../types';
+import type { ColumnConfig, ColumnDef, DropIntent, EnumOption, RowRecord } from '../types';
 import { EnumPopover } from './EnumPopover';
+import { parseColumnConfig } from './ColumnHeader';
 
 interface RowItemProps {
     row: RowRecord;
@@ -11,6 +12,7 @@ interface RowItemProps {
     enumOptions: EnumOption[];
     isSelected: boolean;
     dropTarget: { rowId: string; intent: DropIntent } | null;
+    progressMap?: Record<string, { checked: number; total: number } | null>;
     onToggleSelect: (rowId: string) => void;
     onToggleOpen: (rowId: string, nextOpen: boolean) => void;
     onCreateSubitem: (parentId: string) => void;
@@ -31,6 +33,7 @@ export const RowItem: React.FC<RowItemProps> = ({
     enumOptions,
     isSelected,
     dropTarget,
+    progressMap,
     onToggleSelect,
     onToggleOpen,
     onCreateSubitem,
@@ -160,6 +163,40 @@ export const RowItem: React.FC<RowItemProps> = ({
                                         >
                                             {chosen.label}
                                         </span>
+                                    );
+                                })()
+                            ) : col.type === 'progress' ? (
+                                (() => {
+                                    const stats = progressMap?.[col.id] ?? null;
+                                    if (!stats || stats.total === 0) {
+                                        return <span className="text-xs text-neutral-500">—</span>;
+                                    }
+                                    const pct = Math.round((stats.checked / stats.total) * 100);
+                                    const mode = parseColumnConfig(col.config).displayMode ?? 'bar-text';
+
+                                    if (mode === 'text') {
+                                        return (
+                                            <span className="text-xs tabular-nums text-neutral-200">
+                                                {pct}%{' '}
+                                                <span className="text-neutral-500">
+                                                    ({stats.checked}/{stats.total})
+                                                </span>
+                                            </span>
+                                        );
+                                    }
+
+                                    return (
+                                        <div className="relative h-5 w-full overflow-hidden rounded bg-[var(--progress-track-color)]">
+                                            <div
+                                                className="progress-bar-fill h-full"
+                                                style={{ '--progress': pct } as React.CSSProperties}
+                                            />
+                                            {mode === 'bar-text' && (
+                                                <span className="absolute inset-0 flex items-center justify-center text-[11px] font-medium tabular-nums text-white drop-shadow">
+                                                    {pct}%
+                                                </span>
+                                            )}
+                                        </div>
                                     );
                                 })()
                             ) : isEditing ? (

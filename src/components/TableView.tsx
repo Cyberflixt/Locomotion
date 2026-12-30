@@ -10,7 +10,7 @@ import {
 import { SortableContext, arrayMove, horizontalListSortingStrategy } from '@dnd-kit/sortable';
 import { Plus, Trash2 } from 'lucide-react';
 import type { ColumnDef, ColumnType, DropIntent, EnumOption, RowRecord } from '../types';
-import { ColumnHeader } from './ColumnHeader';
+import { ColumnHeader, parseColumnConfig } from './ColumnHeader';
 import { RowItem } from './RowItem';
 
 interface TableViewProps {
@@ -52,6 +52,52 @@ export const TableView: React.FC<TableViewProps> = ({
         }
         return map;
     }, [rows]);
+
+    const checkboxColumns = useMemo(
+        () => columns.filter((c) => c.type === 'checkbox'),
+        [columns]
+    );
+
+    const progressColumns = useMemo(
+        () => columns.filter((c) => c.type === 'progress'),
+        [columns]
+    );
+
+    const progressByRow = useMemo(() => {
+        const result: Record<string, Record<string, { checked: number; total: number } | null>> = {};
+        if (progressColumns.length === 0) return result;
+
+        const getDescendants = (rowId: string, visited = new Set<string>()): RowRecord[] => {
+            const direct = childrenMap.get(rowId) ?? [];
+            const all: RowRecord[] = [];
+            for (const child of direct) {
+                if (visited.has(child.id)) continue;
+                visited.add(child.id);
+                all.push(child);
+                all.push(...getDescendants(child.id, visited));
+            }
+            return all;
+        };
+
+        for (const row of rows) {
+            const descendants = getDescendants(row.id);
+            const perCol: Record<string, { checked: number; total: number } | null> = {};
+
+            for (const pCol of progressColumns) {
+                const cfg = parseColumnConfig(pCol.config);
+                const sourceId = cfg.sourceColumnId ?? checkboxColumns[0]?.id;
+                if (!sourceId || descendants.length === 0) {
+                    perCol[pCol.id] = null;
+                    continue;
+                }
+                const checked = descendants.filter((d) => d.cells[sourceId] === '1').length;
+                perCol[pCol.id] = { checked, total: descendants.length };
+            }
+            result[row.id] = perCol;
+        }
+
+        return result;
+    }, [rows, childrenMap, progressColumns, checkboxColumns]);
 
     const flatRows = useMemo(() => {
         const out: FlatRow[] = [];
@@ -148,6 +194,7 @@ export const TableView: React.FC<TableViewProps> = ({
                                         <ColumnHeader
                                             key={col.id}
                                             column={col}
+                                            checkboxColumns={checkboxColumns}
                                             canDelete={columns.length > 1}
                                             onUpdate={async (patch) => {
                                                 await window.db.updateColumn(col.id, patch);
@@ -186,6 +233,7 @@ export const TableView: React.FC<TableViewProps> = ({
                                 hasChildren={hasChildren}
                                 columns={columns}
                                 enumOptions={enumOptions}
+                                progressMap={progressByRow[row.id]}
                                 isSelected={selectedIds.has(row.id)}
                                 dropTarget={dropTarget}
                                 onToggleSelect={toggleSelect}

@@ -3,7 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const electron_1 = require("electron");
 const api = {
     getSnapshot: () => electron_1.ipcRenderer.invoke('db:snapshot'),
-    createColumn: (name, type) => electron_1.ipcRenderer.invoke('columns:create', { name, type }),
+    createColumn: (name, type, config) => electron_1.ipcRenderer.invoke('columns:create', { name, type, config: config ?? null }),
     updateColumn: (id, patch) => electron_1.ipcRenderer.invoke('columns:update', { id, patch }),
     reorderColumns: (orderedIds) => electron_1.ipcRenderer.invoke('columns:reorder', orderedIds),
     deleteColumn: (id) => electron_1.ipcRenderer.invoke('columns:delete', id),

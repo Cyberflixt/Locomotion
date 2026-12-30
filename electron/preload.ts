@@ -1,10 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { ColumnType, DbApi } from './types';
+import type { ColumnConfig, ColumnType, DbApi } from './types';
 
 const api: DbApi = {
   getSnapshot: () => ipcRenderer.invoke('db:snapshot'),
-  createColumn: (name: string, type: ColumnType) =>
-    ipcRenderer.invoke('columns:create', { name, type }),
+  createColumn: (name: string, type: ColumnType, config?: ColumnConfig | null) =>
+    ipcRenderer.invoke('columns:create', { name, type, config: config ?? null }),
   updateColumn: (id, patch) => ipcRenderer.invoke('columns:update', { id, patch }),
   reorderColumns: (orderedIds) => ipcRenderer.invoke('columns:reorder', orderedIds),
   deleteColumn: (id) => ipcRenderer.invoke('columns:delete', id),

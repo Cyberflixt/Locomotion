@@ -6,7 +6,7 @@ import path from 'path';
 import type { ColumnDef, ColumnType, EnumOption, RowRecord } from './types';
 
 const userDataPath = app.getPath('userData');
-const dbPath = path.join(userDataPath, 'local-notion.sqlite');
+const dbPath = path.join(userDataPath, 'Locomotion.sqlite');
 const schemaPath = path.join(__dirname, 'schema.sql');
 
 let db: SqlJsDatabase;
@@ -160,32 +160,47 @@ function isDescendant(candidateParentId: string | null, rowId: string): boolean 
 function registerIpc() {
   ipcMain.handle('db:snapshot', () => getSnapshot());
 
-  ipcMain.handle('columns:create', (_, { name, type }: { name: string; type: ColumnType }) => {
-    const id = `col_${crypto.randomUUID().slice(0, 8)}`;
-    const maxRow = queryGet<{ p: number }>('SELECT COALESCE(MAX(position), -1) AS p FROM columns');
-    const pos = (maxRow?.p ?? -1) + 1;
-    runSql('INSERT INTO columns (id, name, type, position, width) VALUES (?, ?, ?, ?, 180)', [
-      id,
-      name,
-      type,
-      pos,
-    ]);
-    saveDb();
-    return queryGet<ColumnDef>('SELECT * FROM columns WHERE id = ?', [id])!;
-  });
+  ipcMain.handle(
+    'columns:create',
+    (_, { name, type, config }: { name: string; type: ColumnType; config?: unknown }) => {
+      const id = `col_${crypto.randomUUID().slice(0, 8)}`;
+      const maxRow = queryGet<{ p: number }>('SELECT COALESCE(MAX(position), -1) AS p FROM columns');
+      const pos = (maxRow?.p ?? -1) + 1;
+      const serialized = config ? JSON.stringify(config) : null;
+      runSql(
+        'INSERT INTO columns (id, name, type, position, width, config) VALUES (?, ?, ?, ?, 190, ?)',
+        [id, name, type, pos, serialized]
+      );
+      saveDb();
+      return queryGet<ColumnDef>('SELECT * FROM columns WHERE id = ?', [id])!;
+    }
+  );
 
   ipcMain.handle(
     'columns:update',
     (
       _,
-      { id, patch }: { id: string; patch: { name?: string; type?: ColumnType; width?: number } }
+      {
+        id,
+        patch,
+      }: {
+        id: string;
+        patch: { name?: string; type?: ColumnType; width?: number; config?: unknown };
+      }
     ) => {
       const current = queryGet<ColumnDef>('SELECT * FROM columns WHERE id = ?', [id]);
       if (!current) return;
-      runSql('UPDATE columns SET name = ?, type = ?, width = ? WHERE id = ?', [
+      const nextConfig =
+        patch.config === undefined
+          ? (current.config ?? null)
+          : patch.config === null
+            ? null
+            : JSON.stringify(patch.config);
+      runSql('UPDATE columns SET name = ?, type = ?, width = ?, config = ? WHERE id = ?', [
         patch.name ?? current.name,
         patch.type ?? current.type,
         patch.width ?? current.width,
+        nextConfig,
         id,
       ]);
       saveDb();
@@ -386,6 +401,14 @@ function createWindow() {
   */
 }
 
+function ensureColumnsConfigColumn() {
+  const cols = queryAll<{ name: string }>('PRAGMA table_info(columns)');
+  if (!cols.some((c) => c.name === 'config')) {
+    runSql('ALTER TABLE columns ADD COLUMN config TEXT');
+    saveDb();
+  }
+}
+
 async function initDatabase() {
   const SQL = await initSqlJs({
     locateFile: (file) => path.join(path.dirname(require.resolve('sql.js')), file),
@@ -399,6 +422,7 @@ async function initDatabase() {
 
   runSql('PRAGMA foreign_keys = ON;');
   db.exec(fs.readFileSync(schemaPath, 'utf-8'));
+  ensureColumnsConfigColumn();
   seedDefaultsIfEmpty();
 }
 

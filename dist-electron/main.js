@@ -9,7 +9,7 @@ const crypto_1 = __importDefault(require("crypto"));
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const userDataPath = electron_1.app.getPath('userData');
-const dbPath = path_1.default.join(userDataPath, 'local-notion.sqlite');
+const dbPath = path_1.default.join(userDataPath, 'Locomotion.sqlite');
 const schemaPath = path_1.default.join(__dirname, 'schema.sql');
 let db;
 function saveDb() {
@@ -128,27 +128,29 @@ function isDescendant(candidateParentId, rowId) {
 }
 function registerIpc() {
     electron_1.ipcMain.handle('db:snapshot', () => getSnapshot());
-    electron_1.ipcMain.handle('columns:create', (_, { name, type }) => {
+    electron_1.ipcMain.handle('columns:create', (_, { name, type, config }) => {
         const id = `col_${crypto_1.default.randomUUID().slice(0, 8)}`;
         const maxRow = queryGet('SELECT COALESCE(MAX(position), -1) AS p FROM columns');
         const pos = (maxRow?.p ?? -1) + 1;
-        runSql('INSERT INTO columns (id, name, type, position, width) VALUES (?, ?, ?, ?, 180)', [
-            id,
-            name,
-            type,
-            pos,
-        ]);
+        const serialized = config ? JSON.stringify(config) : null;
+        runSql('INSERT INTO columns (id, name, type, position, width, config) VALUES (?, ?, ?, ?, 190, ?)', [id, name, type, pos, serialized]);
         saveDb();
         return queryGet('SELECT * FROM columns WHERE id = ?', [id]);
     });
-    electron_1.ipcMain.handle('columns:update', (_, { id, patch }) => {
+    electron_1.ipcMain.handle('columns:update', (_, { id, patch, }) => {
         const current = queryGet('SELECT * FROM columns WHERE id = ?', [id]);
         if (!current)
             return;
-        runSql('UPDATE columns SET name = ?, type = ?, width = ? WHERE id = ?', [
+        const nextConfig = patch.config === undefined
+            ? (current.config ?? null)
+            : patch.config === null
+                ? null
+                : JSON.stringify(patch.config);
+        runSql('UPDATE columns SET name = ?, type = ?, width = ?, config = ? WHERE id = ?', [
             patch.name ?? current.name,
             patch.type ?? current.type,
             patch.width ?? current.width,
+            nextConfig,
             id,
         ]);
         saveDb();
@@ -285,6 +287,13 @@ function createWindow() {
     }
     */
 }
+function ensureColumnsConfigColumn() {
+    const cols = queryAll('PRAGMA table_info(columns)');
+    if (!cols.some((c) => c.name === 'config')) {
+        runSql('ALTER TABLE columns ADD COLUMN config TEXT');
+        saveDb();
+    }
+}
 async function initDatabase() {
     const SQL = await (0, sql_js_1.default)({
         locateFile: (file) => path_1.default.join(path_1.default.dirname(require.resolve('sql.js')), file),
@@ -297,6 +306,7 @@ async function initDatabase() {
     }
     runSql('PRAGMA foreign_keys = ON;');
     db.exec(fs_1.default.readFileSync(schemaPath, 'utf-8'));
+    ensureColumnsConfigColumn();
     seedDefaultsIfEmpty();
 }
 electron_1.app.whenReady().then(async () => {

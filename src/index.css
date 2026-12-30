@@ -7,9 +7,17 @@ body,
 #root {
     height: 100%;
     background-color: #161616;
+
+    /* Progress bars */
+
+    --progress-start-color: #ef4444;
+    --progress-end-color: #3b82f6;
+    --progress-track-color: rgba(255, 255, 255, 0.1);
 }
 
 @layer components {
+
+    /* Checkboxes */
 
     input[type="checkbox"] {
         appearance: none;
@@ -58,4 +66,13 @@ body,
         transform: scale(1);
     }
 
+    /* Progress bars */
+
+    .progress-bar-fill {
+        width: calc(var(--progress, 0) * 1%);
+        background-color: color-mix(in oklab,
+                var(--progress-end-color) calc(var(--progress, 0) * 1%),
+                var(--progress-start-color));
+        transition: width 150ms ease, background-color 150ms ease;
+    }
 }

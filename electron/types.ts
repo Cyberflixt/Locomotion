@@ -1,4 +1,11 @@
-export type ColumnType = 'text' | 'number' | 'enum' | 'checkbox';
+export type ColumnType = 'text' | 'number' | 'enum' | 'checkbox' | 'progress';
+
+export type ProgressDisplayMode = 'text' | 'bar' | 'bar-text';
+
+export interface ColumnConfig {
+  sourceColumnId?: string;
+  displayMode?: ProgressDisplayMode;
+}
 
 export interface ColumnDef {
   id: string;
@@ -6,6 +13,7 @@ export interface ColumnDef {
   type: ColumnType;
   position: number;
   width: number;
+  config?: string | null;
 }
 
 export interface EnumOption {
@@ -34,10 +42,10 @@ export type DropIntent = 'above' | 'inside' | 'below';
 
 export interface DbApi {
   getSnapshot: () => Promise<DatabaseSnapshot>;
-  createColumn: (name: string, type: ColumnType) => Promise<ColumnDef>;
+  createColumn: (name: string, type: ColumnType, config?: ColumnConfig | null) => Promise<ColumnDef>;
   updateColumn: (
     id: string,
-    patch: { name?: string; type?: ColumnType; width?: number }
+    patch: { name?: string; type?: ColumnType; width?: number; config?: ColumnConfig | null }
   ) => Promise<void>;
   reorderColumns: (orderedIds: string[]) => Promise<void>;
   deleteColumn: (id: string) => Promise<void>;

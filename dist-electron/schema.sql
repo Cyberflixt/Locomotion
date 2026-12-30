@@ -3,9 +3,10 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS columns (
   id         TEXT PRIMARY KEY,
   name       TEXT NOT NULL,
-  type       TEXT NOT NULL CHECK (type IN ('text', 'number', 'enum', 'checkbox')),
+  type       TEXT NOT NULL CHECK (type IN ('text', 'number', 'enum', 'checkbox', 'progress')),
   position   INTEGER NOT NULL,
-  width      INTEGER DEFAULT 180
+  width      INTEGER DEFAULT 180,
+  config     TEXT
 );
 
 CREATE TABLE IF NOT EXISTS enum_options (
