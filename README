@@ -1,0 +1,7 @@
+to rebuild
+
+npm run build
+
+to run
+
+./start.sh
