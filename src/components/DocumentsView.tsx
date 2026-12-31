@@ -19,6 +19,7 @@ import {
     X,
 } from 'lucide-react';
 import type { DocEntry, DocSortMode, ProjectInfo } from '../types';
+import { MarkdownEditorPane } from './MarkdownEditorPane';
 
 interface DocumentsViewProps {
     project: ProjectInfo;
@@ -525,19 +526,18 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project }) => {
                 <div className="absolute inset-y-0 -left-1 -right-1" />
             </div>
 
-            {/* Main editor / viewer placeholder for next step */}
-            <div className="flex min-w-0 flex-1 flex-col items-center justify-center p-8 text-center">
-                {selectedEntry ? (
-                    <div className="max-w-md space-y-2">
-                        <div className="text-sm font-medium text-white">{selectedEntry.name}</div>
-                        <div className="font-mono text-xs text-neutral-400">{selectedEntry.relativePath}</div>
-                        <p className="pt-1 text-xs text-neutral-500">
-                            {selectedEntry.kind === 'folder'
-                                ? 'Folder selected. Markdown editor and file preview will hook up here next.'
-                                : 'File selected. Markdown editor and media preview will hook up here next.'}
-                        </p>
-                    </div>
-                ) : (
+            {/* Main editor / viewer */}
+            {selectedEntry && selectedEntry.kind === 'file' ? (
+                <MarkdownEditorPane
+                    entry={selectedEntry}
+                    allEntries={entries}
+                    onOpenEntry={(rel) => {
+                        setSelectedPath(rel);
+                    }}
+                    onEntriesChanged={refreshEntries}
+                />
+            ) : (
+                <div className="flex min-w-0 flex-1 flex-col items-center justify-center p-8 text-center">
                     <div className="max-w-md space-y-1.5">
                         <div className="text-sm font-medium text-neutral-200">Documents</div>
                         <p className="text-xs text-neutral-500">
@@ -545,8 +545,8 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project }) => {
                             <span className="font-mono text-neutral-400">{project.docsPath}</span>
                         </p>
                     </div>
-                )}
-            </div>
+                </div>
+            )}
 
             {/* Sort popover */}
             {sortMenuOpen &&

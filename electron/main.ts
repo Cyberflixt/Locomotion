@@ -1,9 +1,36 @@
-import { app, BrowserWindow, Menu, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, net, protocol, shell } from 'electron';
 import initSqlJs, { type Database as SqlJsDatabase, type SqlJsStatic } from 'sql.js';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type { ColumnDef, ColumnType, EnumOption, ProjectInfo, RowRecord, DocEntry } from './types';
+import { pathToFileURL } from 'url';
+
+function nextUniqueImagePath(imagesDir: string, ext: string): string {
+  fs.mkdirSync(imagesDir, { recursive: true });
+  let counter = 0;
+  while (true) {
+    counter += 1;
+    const suffix = crypto.randomBytes(3).toString('hex');
+    const filename = `img_${Date.now()}_${counter}_${suffix}${ext}`;
+    const fullPath = path.join(imagesDir, filename);
+    if (!fs.existsSync(fullPath)) {
+      return fullPath;
+    }
+  }
+}
+
+// Helper to resolve either a docs-relative path or an external/absolute path
+function resolveMediaTarget(rawPath: string): string {
+  const cleaned = rawPath.trim();
+  if (cleaned.startsWith('locomotion-media://')) {
+    return decodeURIComponent(cleaned.replace('locomotion-media://', ''));
+  }
+  if (path.isAbsolute(cleaned)) {
+    return cleaned;
+  }
+  return resolveInsideDocs(cleaned);
+}
 
 interface StoredProject {
   id: string;
@@ -70,6 +97,9 @@ function nextAvailablePath(targetPath: string): string {
 function walkDocs(dir: string, docsRoot: string, out: DocEntry[]) {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   for (const entry of entries) {
+    // skip hidden folder starting with .
+    if (entry.name.length > 0 && entry.name[0] === '.') continue;
+
     const full = path.join(dir, entry.name);
     const stat = fs.statSync(full);
     const rel = toPosixRel(docsRoot, full);
@@ -812,6 +842,84 @@ function registerIpc() {
       fs.writeFileSync(target, content, 'utf-8');
     }
   );
+
+  ipcMain.handle('docs:resolveMediaUrl', (_, rawPath: string) => {
+    let cleaned = rawPath.trim();
+    if (cleaned.startsWith('file://')) {
+      cleaned = decodeURIComponent(cleaned.replace(/^file:\/\//, ''));
+    }
+    const fullPath = resolveMediaTarget(cleaned);
+    return `locomotion-media://${encodeURIComponent(fullPath)}`;
+  });
+  
+  ipcMain.handle('docs:pickImageFile', async () => {
+    const win = BrowserWindow.getFocusedWindow();
+    const opts: Electron.OpenDialogOptions = {
+      title: 'Select image',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'avif'] },
+      ],
+    };
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const chosen = res.filePaths[0];
+    const docsRoot = getDocsRoot();
+    const rel = path.relative(docsRoot, chosen);
+    if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
+      return rel.split(path.sep).join('/');
+    }
+    return chosen;
+  });
+
+  ipcMain.handle(
+    'docs:saveClipboardImage',
+    (_, { base64Data, mimeType }: { base64Data: string; mimeType: string }) => {
+      const docsRoot = getDocsRoot();
+      const imagesDir = path.join(docsRoot, '.images');
+
+      const extMap: Record<string, string> = {
+        'image/png': '.png',
+        'image/jpeg': '.jpg',
+        'image/webp': '.webp',
+        'image/gif': '.gif',
+        'image/svg+xml': '.svg',
+        'image/avif': '.avif',
+      };
+      const ext = extMap[mimeType] ?? '.png';
+      const fullPath = nextUniqueImagePath(imagesDir, ext);
+      fs.writeFileSync(fullPath, Buffer.from(base64Data, 'base64'));
+      return `.images/${path.basename(fullPath)}`;
+    }
+  );
+
+  // Fallback when Chromium clipboard has an image without a File item
+  ipcMain.handle('docs:saveClipboardNativeImage', () => {
+    const img = clipboard.readImage();
+    if (img.isEmpty()) return null;
+    const docsRoot = getDocsRoot();
+    const imagesDir = path.join(docsRoot, '.images');
+    const fullPath = nextUniqueImagePath(imagesDir, '.png');
+    fs.writeFileSync(fullPath, img.toPNG());
+    return `.images/${path.basename(fullPath)}`;
+  });
+
+  ipcMain.handle('docs:readBinary', (_, relativePath: string) => {
+    const fullPath = resolveInsideDocs(relativePath);
+    const ext = path.extname(fullPath).toLowerCase();
+    const mimeMap: Record<string, string> = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.svg': 'image/svg+xml',
+      '.avif': 'image/avif',
+    };
+    const mime = mimeMap[ext] ?? 'application/octet-stream';
+    const b64 = fs.readFileSync(fullPath).toString('base64');
+    return { mime, dataUrl: `data:${mime};base64,${b64}` };
+  });
 }
 
 function createWindow() {
@@ -847,6 +955,13 @@ app.whenReady().then(async () => {
   await initDatabase();
   registerIpc();
   createWindow();
+
+  protocol.handle('locomotion-media', (request) => {
+    const raw = request.url.replace(/^locomotion-media:\/\//, '');
+    const filePath = decodeURIComponent(raw);
+    const resolved = path.resolve(filePath);
+    return net.fetch(pathToFileURL(resolved).toString());
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

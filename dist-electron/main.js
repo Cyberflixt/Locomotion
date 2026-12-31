@@ -8,6 +8,31 @@ const sql_js_1 = __importDefault(require("sql.js"));
 const crypto_1 = __importDefault(require("crypto"));
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
+const url_1 = require("url");
+function nextUniqueImagePath(imagesDir, ext) {
+    fs_1.default.mkdirSync(imagesDir, { recursive: true });
+    let counter = 0;
+    while (true) {
+        counter += 1;
+        const suffix = crypto_1.default.randomBytes(3).toString('hex');
+        const filename = `img_${Date.now()}_${counter}_${suffix}${ext}`;
+        const fullPath = path_1.default.join(imagesDir, filename);
+        if (!fs_1.default.existsSync(fullPath)) {
+            return fullPath;
+        }
+    }
+}
+// Helper to resolve either a docs-relative path or an external/absolute path
+function resolveMediaTarget(rawPath) {
+    const cleaned = rawPath.trim();
+    if (cleaned.startsWith('locomotion-media://')) {
+        return decodeURIComponent(cleaned.replace('locomotion-media://', ''));
+    }
+    if (path_1.default.isAbsolute(cleaned)) {
+        return cleaned;
+    }
+    return resolveInsideDocs(cleaned);
+}
 const userDataPath = electron_1.app.getPath('userData');
 const registryPath = path_1.default.join(userDataPath, 'projects.json');
 const schemaPath = path_1.default.join(__dirname, 'schema.sql');
@@ -57,6 +82,9 @@ function nextAvailablePath(targetPath) {
 function walkDocs(dir, docsRoot, out) {
     const entries = fs_1.default.readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
+        // skip hidden folder starting with .
+        if (entry.name.length > 0 && entry.name[0] === '.')
+            continue;
         const full = path_1.default.join(dir, entry.name);
         const stat = fs_1.default.statSync(full);
         const rel = toPosixRel(docsRoot, full);
@@ -617,6 +645,77 @@ function registerIpc() {
         const target = resolveInsideDocs(relativePath);
         fs_1.default.writeFileSync(target, content, 'utf-8');
     });
+    electron_1.ipcMain.handle('docs:resolveMediaUrl', (_, rawPath) => {
+        let cleaned = rawPath.trim();
+        if (cleaned.startsWith('file://')) {
+            cleaned = decodeURIComponent(cleaned.replace(/^file:\/\//, ''));
+        }
+        const fullPath = resolveMediaTarget(cleaned);
+        return `locomotion-media://${encodeURIComponent(fullPath)}`;
+    });
+    electron_1.ipcMain.handle('docs:pickImageFile', async () => {
+        const win = electron_1.BrowserWindow.getFocusedWindow();
+        const opts = {
+            title: 'Select image',
+            properties: ['openFile'],
+            filters: [
+                { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'avif'] },
+            ],
+        };
+        const res = win ? await electron_1.dialog.showOpenDialog(win, opts) : await electron_1.dialog.showOpenDialog(opts);
+        if (res.canceled || res.filePaths.length === 0)
+            return null;
+        const chosen = res.filePaths[0];
+        const docsRoot = getDocsRoot();
+        const rel = path_1.default.relative(docsRoot, chosen);
+        if (!rel.startsWith('..') && !path_1.default.isAbsolute(rel)) {
+            return rel.split(path_1.default.sep).join('/');
+        }
+        return chosen;
+    });
+    electron_1.ipcMain.handle('docs:saveClipboardImage', (_, { base64Data, mimeType }) => {
+        const docsRoot = getDocsRoot();
+        const imagesDir = path_1.default.join(docsRoot, '.images');
+        const extMap = {
+            'image/png': '.png',
+            'image/jpeg': '.jpg',
+            'image/webp': '.webp',
+            'image/gif': '.gif',
+            'image/svg+xml': '.svg',
+            'image/avif': '.avif',
+        };
+        const ext = extMap[mimeType] ?? '.png';
+        const fullPath = nextUniqueImagePath(imagesDir, ext);
+        fs_1.default.writeFileSync(fullPath, Buffer.from(base64Data, 'base64'));
+        return `.images/${path_1.default.basename(fullPath)}`;
+    });
+    // Fallback when Chromium clipboard has an image without a File item
+    electron_1.ipcMain.handle('docs:saveClipboardNativeImage', () => {
+        const img = electron_1.clipboard.readImage();
+        if (img.isEmpty())
+            return null;
+        const docsRoot = getDocsRoot();
+        const imagesDir = path_1.default.join(docsRoot, '.images');
+        const fullPath = nextUniqueImagePath(imagesDir, '.png');
+        fs_1.default.writeFileSync(fullPath, img.toPNG());
+        return `.images/${path_1.default.basename(fullPath)}`;
+    });
+    electron_1.ipcMain.handle('docs:readBinary', (_, relativePath) => {
+        const fullPath = resolveInsideDocs(relativePath);
+        const ext = path_1.default.extname(fullPath).toLowerCase();
+        const mimeMap = {
+            '.png': 'image/png',
+            '.jpg': 'image/jpeg',
+            '.jpeg': 'image/jpeg',
+            '.webp': 'image/webp',
+            '.gif': 'image/gif',
+            '.svg': 'image/svg+xml',
+            '.avif': 'image/avif',
+        };
+        const mime = mimeMap[ext] ?? 'application/octet-stream';
+        const b64 = fs_1.default.readFileSync(fullPath).toString('base64');
+        return { mime, dataUrl: `data:${mime};base64,${b64}` };
+    });
 }
 function createWindow() {
     electron_1.Menu.setApplicationMenu(null);
@@ -648,6 +747,12 @@ electron_1.app.whenReady().then(async () => {
     await initDatabase();
     registerIpc();
     createWindow();
+    electron_1.protocol.handle('locomotion-media', (request) => {
+        const raw = request.url.replace(/^locomotion-media:\/\//, '');
+        const filePath = decodeURIComponent(raw);
+        const resolved = path_1.default.resolve(filePath);
+        return electron_1.net.fetch((0, url_1.pathToFileURL)(resolved).toString());
+    });
     electron_1.app.on('activate', () => {
         if (electron_1.BrowserWindow.getAllWindows().length === 0)
             createWindow();

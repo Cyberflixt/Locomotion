@@ -31,5 +31,10 @@ const api = {
     revealDocInExplorer: (relativePath) => electron_1.ipcRenderer.invoke('docs:reveal', relativePath),
     readDocText: (relativePath) => electron_1.ipcRenderer.invoke('docs:readText', relativePath),
     writeDocText: (relativePath, content) => electron_1.ipcRenderer.invoke('docs:writeText', { relativePath, content }),
+    resolveDocMediaUrl: (relativeOrAbsPath) => electron_1.ipcRenderer.invoke('docs:resolveMediaUrl', relativeOrAbsPath),
+    saveClipboardImage: (base64Data, mimeType) => electron_1.ipcRenderer.invoke('docs:saveClipboardImage', { base64Data, mimeType }),
+    pickImageFile: () => electron_1.ipcRenderer.invoke('docs:pickImageFile'),
+    readDocBinaryBase64: (relativePath) => electron_1.ipcRenderer.invoke('docs:readBinary', relativePath),
+    saveClipboardNativeImage: () => electron_1.ipcRenderer.invoke('docs:saveClipboardNativeImage'),
 };
 electron_1.contextBridge.exposeInMainWorld('db', api);

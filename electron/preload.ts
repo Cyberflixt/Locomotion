@@ -40,6 +40,15 @@ const api: DbApi = {
   readDocText: (relativePath) => ipcRenderer.invoke('docs:readText', relativePath),
   writeDocText: (relativePath, content) =>
     ipcRenderer.invoke('docs:writeText', { relativePath, content }),
+
+  resolveDocMediaUrl: (relativeOrAbsPath) =>
+    ipcRenderer.invoke('docs:resolveMediaUrl', relativeOrAbsPath),
+  saveClipboardImage: (base64Data, mimeType) =>
+    ipcRenderer.invoke('docs:saveClipboardImage', { base64Data, mimeType }),
+  pickImageFile: () => ipcRenderer.invoke('docs:pickImageFile'),
+  readDocBinaryBase64: (relativePath) =>
+    ipcRenderer.invoke('docs:readBinary', relativePath),
+  saveClipboardNativeImage: () => ipcRenderer.invoke('docs:saveClipboardNativeImage'),
 };
 
 contextBridge.exposeInMainWorld('db', api);

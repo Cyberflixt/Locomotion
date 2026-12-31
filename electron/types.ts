@@ -115,6 +115,12 @@ export interface DbApi {
   revealDocInExplorer: (relativePath: string) => Promise<void>;
   readDocText: (relativePath: string) => Promise<string>;
   writeDocText: (relativePath: string, content: string) => Promise<void>;
+
+  resolveDocMediaUrl: (relativeOrAbsPath: string) => Promise<string>;
+  saveClipboardImage: (base64Data: string, mimeType: string) => Promise<string>;
+  pickImageFile: () => Promise<string | null>;
+  readDocBinaryBase64: (relativePath: string) => Promise<{ mime: string; dataUrl: string }>;
+  saveClipboardNativeImage: () => Promise<string | null>;
 }
 
 declare global {
