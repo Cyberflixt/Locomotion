@@ -9,6 +9,33 @@ const crypto_1 = __importDefault(require("crypto"));
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const url_1 = require("url");
+const DB_EXT = '.db.json';
+function createDefaultDatabaseData() {
+    const nameCol = 'col_name';
+    const doneCol = 'col_done';
+    const prioCol = 'col_priority';
+    return {
+        columns: [
+            { id: nameCol, name: 'Name', type: 'text', position: 0, width: 340, config: null },
+            { id: doneCol, name: 'Done', type: 'checkbox', position: 1, width: 110, config: null },
+            { id: prioCol, name: 'Priority', type: 'enum', position: 2, width: 170, config: null },
+        ],
+        enumOptions: [
+            { id: 'opt_high', column_id: prioCol, label: 'High', color: '#8f2c52', position: 0 },
+            { id: 'opt_med', column_id: prioCol, label: 'Medium', color: '#9c6e00', position: 1 },
+            { id: 'opt_low', column_id: prioCol, label: 'Low', color: '#186bb5', position: 2 },
+        ],
+        rows: [
+            {
+                id: 'row_1',
+                parent_id: null,
+                position: 0,
+                is_open: 1,
+                cells: { [nameCol]: 'First item', [prioCol]: 'opt_med' },
+            },
+        ],
+    };
+}
 function nextUniqueImagePath(imagesDir, ext) {
     fs_1.default.mkdirSync(imagesDir, { recursive: true });
     let counter = 0;
@@ -90,12 +117,13 @@ function walkDocs(dir, docsRoot, out) {
         const rel = toPosixRel(docsRoot, full);
         const parentRel = toPosixRel(docsRoot, dir);
         const isFolder = entry.isDirectory();
+        const isDbFile = !isFolder && entry.name.toLowerCase().endsWith(DB_EXT);
         out.push({
             name: entry.name,
             relativePath: rel,
             parentPath: parentRel === '.' ? '' : parentRel,
-            kind: isFolder ? 'folder' : 'file',
-            extension: isFolder ? '' : path_1.default.extname(entry.name).toLowerCase(),
+            kind: isFolder ? 'folder' : isDbFile ? 'database' : 'file',
+            extension: isFolder ? '' : isDbFile ? DB_EXT : path_1.default.extname(entry.name).toLowerCase(),
             createdAt: stat.birthtimeMs || stat.ctimeMs,
             modifiedAt: stat.mtimeMs,
         });
@@ -715,6 +743,32 @@ function registerIpc() {
         const mime = mimeMap[ext] ?? 'application/octet-stream';
         const b64 = fs_1.default.readFileSync(fullPath).toString('base64');
         return { mime, dataUrl: `data:${mime};base64,${b64}` };
+    });
+    electron_1.ipcMain.handle('docs:createDatabase', (_, { parentPath, name }) => {
+        const docsRoot = getDocsRoot();
+        const parentDir = resolveInsideDocs(parentPath || '');
+        fs_1.default.mkdirSync(parentDir, { recursive: true });
+        const base = name.trim().replace(/\.db\.json$/i, '') || 'Untitled Database';
+        const safeName = sanitizeEntryName(`${base}${DB_EXT}`, false);
+        const target = nextAvailablePath(path_1.default.join(parentDir, safeName));
+        fs_1.default.writeFileSync(target, JSON.stringify(createDefaultDatabaseData(), null, 2), 'utf-8');
+        return toPosixRel(docsRoot, target);
+    });
+    electron_1.ipcMain.handle('docs:readDatabase', (_, relativePath) => {
+        const target = resolveInsideDocs(relativePath);
+        if (!fs_1.default.existsSync(target)) {
+            return createDefaultDatabaseData();
+        }
+        const parsed = JSON.parse(fs_1.default.readFileSync(target, 'utf-8'));
+        return {
+            columns: Array.isArray(parsed.columns) ? parsed.columns : [],
+            enumOptions: Array.isArray(parsed.enumOptions) ? parsed.enumOptions : [],
+            rows: Array.isArray(parsed.rows) ? parsed.rows : [],
+        };
+    });
+    electron_1.ipcMain.handle('docs:writeDatabase', (_, { relativePath, data }) => {
+        const target = resolveInsideDocs(relativePath);
+        fs_1.default.writeFileSync(target, JSON.stringify(data, null, 2), 'utf-8');
     });
 }
 function createWindow() {

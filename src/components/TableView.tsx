@@ -9,7 +9,7 @@ import {
 } from '@dnd-kit/core';
 import { SortableContext, arrayMove, horizontalListSortingStrategy } from '@dnd-kit/sortable';
 import { Plus, Trash2 } from 'lucide-react';
-import type { ColumnDef, ColumnType, DropIntent, EnumOption, RowRecord } from '../types';
+import type { ColumnDef, ColumnType, DropIntent, EnumOption, RowRecord, DbApi } from '../types';
 import { ColumnHeader, parseColumnConfig } from './ColumnHeader';
 import { RowItem } from './RowItem';
 
@@ -17,7 +17,8 @@ interface TableViewProps {
     columns: ColumnDef[];
     enumOptions: EnumOption[];
     rows: RowRecord[];
-    onRefresh: () => Promise<void>;
+    onRefresh: () => Promise<void> | void;
+    db?: DbApi;
 }
 
 interface FlatRow {
@@ -31,7 +32,9 @@ export const TableView: React.FC<TableViewProps> = ({
     enumOptions,
     rows,
     onRefresh,
+    db,
 }) => {
+    const api = db ?? window.db;
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const [draggedRowId, setDraggedRowId] = useState<string | null>(null);
     const [dropTarget, setDropTarget] = useState<{ rowId: string; intent: DropIntent } | null>(null);
@@ -122,7 +125,7 @@ export const TableView: React.FC<TableViewProps> = ({
         const newIndex = columns.findIndex((c) => c.id === over.id);
         if (oldIndex === -1 || newIndex === -1) return;
         const next = arrayMove(columns, oldIndex, newIndex);
-        await window.db.reorderColumns(next.map((c) => c.id));
+        await api.reorderColumns(next.map((c) => c.id));
         await onRefresh();
     };
 
@@ -147,10 +150,10 @@ export const TableView: React.FC<TableViewProps> = ({
         if (!targetRow) return;
 
         if (currentIntent === 'inside') {
-            await window.db.moveRow({ rowId: sourceId, newParentId: targetRow.id, newPosition: 0 });
+            await api.moveRow({ rowId: sourceId, newParentId: targetRow.id, newPosition: 0 });
         } else {
             const nextPos = currentIntent === 'above' ? targetRow.position : targetRow.position + 1;
-            await window.db.moveRow({
+            await api.moveRow({
                 rowId: sourceId,
                 newParentId: targetRow.parent_id,
                 newPosition: nextPos,
@@ -170,7 +173,7 @@ export const TableView: React.FC<TableViewProps> = ({
 
     const deleteSelected = async () => {
         if (selectedIds.size === 0) return;
-        await window.db.deleteRows(Array.from(selectedIds));
+        await api.deleteRows(Array.from(selectedIds));
         setSelectedIds(new Set());
         await onRefresh();
     };
@@ -197,11 +200,11 @@ export const TableView: React.FC<TableViewProps> = ({
                                             checkboxColumns={checkboxColumns}
                                             canDelete={columns.length > 1}
                                             onUpdate={async (patch) => {
-                                                await window.db.updateColumn(col.id, patch);
+                                                await api.updateColumn(col.id, patch);
                                                 await onRefresh();
                                             }}
                                             onDelete={async () => {
-                                                await window.db.deleteColumn(col.id);
+                                                await api.deleteColumn(col.id);
                                                 await onRefresh();
                                             }}
                                         />
@@ -211,7 +214,7 @@ export const TableView: React.FC<TableViewProps> = ({
                                             type="button"
                                             onClick={async () => {
                                                 const type: ColumnType = 'text';
-                                                await window.db.createColumn(`Column ${columns.length + 1}`, type);
+                                                await api.createColumn(`Column ${columns.length + 1}`, type);
                                                 await onRefresh();
                                             }}
                                             className="rounded p-1 text-neutral-400 hover:bg-white/10 hover:text-white"
@@ -238,15 +241,15 @@ export const TableView: React.FC<TableViewProps> = ({
                                 dropTarget={dropTarget}
                                 onToggleSelect={toggleSelect}
                                 onToggleOpen={async (id, nextOpen) => {
-                                    await window.db.toggleRowOpen(id, nextOpen);
+                                    await api.toggleRowOpen(id, nextOpen);
                                     await onRefresh();
                                 }}
                                 onCreateSubitem={async (parentId) => {
-                                    await window.db.createRow(parentId);
+                                    await api.createRow(parentId);
                                     await onRefresh();
                                 }}
                                 onSetCell={async (rowId, columnId, value) => {
-                                    await window.db.setCell(rowId, columnId, value);
+                                    await api.setCell(rowId, columnId, value);
                                     await onRefresh();
                                 }}
                                 onRowDragStart={(e, rowId) => {
@@ -256,16 +259,16 @@ export const TableView: React.FC<TableViewProps> = ({
                                 onRowDragOver={handleRowDragOver}
                                 onRowDrop={handleRowDrop}
                                 onCreateEnumOption={async (columnId, label, color) => {
-                                    const created = await window.db.createEnumOption(columnId, label, color);
+                                    const created = await api.createEnumOption(columnId, label, color);
                                     await onRefresh();
                                     return created;
                                 }}
                                 onUpdateEnumOption={async (id, patch) => {
-                                    await window.db.updateEnumOption(id, patch);
+                                    await api.updateEnumOption(id, patch);
                                     await onRefresh();
                                 }}
                                 onReorderEnumOptions={async (columnId, orderedIds) => {
-                                    await window.db.reorderEnumOptions(columnId, orderedIds);
+                                    await api.reorderEnumOptions(columnId, orderedIds);
                                     await onRefresh();
                                 }}
                             />
@@ -277,7 +280,7 @@ export const TableView: React.FC<TableViewProps> = ({
             <button
                 type="button"
                 onClick={async () => {
-                    await window.db.createRow(null);
+                    await api.createRow(null);
                     await onRefresh();
                 }}
                 className="mt-2 flex w-fit items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-400 hover:bg-white/5 hover:text-neutral-200"

@@ -36,5 +36,8 @@ const api = {
     pickImageFile: () => electron_1.ipcRenderer.invoke('docs:pickImageFile'),
     readDocBinaryBase64: (relativePath) => electron_1.ipcRenderer.invoke('docs:readBinary', relativePath),
     saveClipboardNativeImage: () => electron_1.ipcRenderer.invoke('docs:saveClipboardNativeImage'),
+    createDocDatabase: (parentPath, name) => electron_1.ipcRenderer.invoke('docs:createDatabase', { parentPath, name }),
+    readDocDatabase: (relativePath) => electron_1.ipcRenderer.invoke('docs:readDatabase', relativePath),
+    writeDocDatabase: (relativePath, data) => electron_1.ipcRenderer.invoke('docs:writeDatabase', { relativePath, data }),
 };
 electron_1.contextBridge.exposeInMainWorld('db', api);

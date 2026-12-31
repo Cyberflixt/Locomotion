@@ -15,14 +15,18 @@ import {
     Image as ImageIcon,
     LocateFixed,
     Pencil,
+    Table2,
     Trash2,
+    Settings,
     X,
 } from 'lucide-react';
 import type { DocEntry, DocSortMode, ProjectInfo } from '../types';
 import { MarkdownEditorPane } from './MarkdownEditorPane';
+import { DatabasePane } from './DatabasePane';
 
 interface DocumentsViewProps {
     project: ProjectInfo;
+    onOpenSettings: () => void;
 }
 
 interface TreeNode {
@@ -33,6 +37,7 @@ interface TreeNode {
 type PromptState =
     | { mode: 'create-file'; parentPath: string; value: string }
     | { mode: 'create-folder'; parentPath: string; value: string }
+    | { mode: 'create-database'; parentPath: string; value: string }
     | { mode: 'rename'; entry: DocEntry; value: string }
     | null;
 
@@ -75,7 +80,7 @@ function compareEntries(a: DocEntry, b: DocEntry, mode: DocSortMode): number {
     }
 }
 
-export const DocumentsView: React.FC<DocumentsViewProps> = ({ project }) => {
+export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSettings }) => {
     const [entries, setEntries] = useState<DocEntry[]>([]);
     const [sortMode, setSortMode] = useState<DocSortMode>('name-asc');
     const [sortMenuOpen, setSortMenuOpen] = useState(false);
@@ -114,8 +119,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project }) => {
     useEffect(() => {
         const onMouseMove = (e: MouseEvent) => {
             if (!resizingRef.current) return;
-            const sidebarNavWidth = 48; // matches SidebarNav w-12
-            const nextWidth = Math.max(180, Math.min(e.clientX - sidebarNavWidth, 520));
+            const nextWidth = Math.max(180, Math.min(e.clientX, 520));
             setSidebarWidth(nextWidth);
         };
 
@@ -245,6 +249,12 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project }) => {
                     setExpandedFolders((prev) => new Set(prev).add(prompt.parentPath));
                 }
                 setExpandedFolders((prev) => new Set(prev).add(created));
+            } else if (prompt.mode === 'create-database') {
+                const created = await window.db.createDocDatabase(prompt.parentPath, trimmed);
+                if (prompt.parentPath) {
+                    setExpandedFolders((prev) => new Set(prev).add(prompt.parentPath));
+                }
+                setSelectedPath(created);
             } else if (prompt.mode === 'rename') {
                 const renamed = await window.db.renameDocEntry(prompt.entry.relativePath, trimmed);
                 if (selectedPath === prompt.entry.relativePath) {
@@ -318,6 +328,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project }) => {
     const renderNode = (node: TreeNode, depth: number) => {
         const { entry, children } = node;
         const isFolder = entry.kind === 'folder';
+        const isDatabase = entry.kind === 'database';
         const isOpen = isFolder && expandedFolders.has(entry.relativePath);
         const isSelected = selectedPath === entry.relativePath;
         const isDropTarget = isFolder && dragOverFolder === entry.relativePath;
@@ -381,6 +392,8 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project }) => {
                             )}
                             <Folder className="h-3.5 w-3.5 shrink-0 text-sky-300/80" />
                         </>
+                    ) : isDatabase ? (
+                        <Table2 className="ml-4 h-3.5 w-3.5 shrink-0 text-amber-300/80" />
                     ) : isImage ? (
                         <ImageIcon className="ml-4 h-3.5 w-3.5 shrink-0 text-emerald-300/80" />
                     ) : (
@@ -508,6 +521,21 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project }) => {
                         tree.map((node) => renderNode(node, 0))
                     )}
                 </div>
+
+                <div className="flex items-center justify-between border-t border-white/10 bg-[#141414] px-3 py-2">
+                    <span className="truncate text-xs font-medium text-neutral-300" title={project.name}>
+                        {project.name}
+                    </span>
+                    <button
+                        type="button"
+                        onClick={onOpenSettings}
+                        title="Project settings"
+                        aria-label="Project settings"
+                        className="rounded p-1.5 text-neutral-400 transition-colors hover:bg-white/10 hover:text-white"
+                    >
+                        <Settings className="h-4 w-4" />
+                    </button>
+                </div>
             </div>
 
             {/* Draggable horizontal split */}
@@ -527,13 +555,13 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project }) => {
             </div>
 
             {/* Main editor / viewer */}
-            {selectedEntry && selectedEntry.kind === 'file' ? (
+            {selectedEntry && selectedEntry.kind === 'database' ? (
+                <DatabasePane entry={selectedEntry} />
+            ) : selectedEntry && selectedEntry.kind === 'file' ? (
                 <MarkdownEditorPane
                     entry={selectedEntry}
                     allEntries={entries}
-                    onOpenEntry={(rel) => {
-                        setSelectedPath(rel);
-                    }}
+                    onOpenEntry={(rel) => setSelectedPath(rel)}
                     onEntriesChanged={refreshEntries}
                 />
             ) : (
@@ -616,6 +644,18 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project }) => {
                                 >
                                     <FolderPlus className="h-3.5 w-3.5" />
                                     Create new folder
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const parentPath = contextMenu.entry?.relativePath ?? '';
+                                        setContextMenu(null);
+                                        setPrompt({ mode: 'create-database', parentPath, value: '' });
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-neutral-200 hover:bg-white/10"
+                                >
+                                    <Table2 className="h-3.5 w-3.5 text-amber-300/80" />
+                                    Create new database
                                 </button>
                             </>
                         )}
@@ -714,7 +754,9 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project }) => {
                                         ? 'New document'
                                         : prompt.mode === 'create-folder'
                                             ? 'New folder'
-                                            : 'Rename'}
+                                            : prompt.mode === 'create-database'
+                                                ? 'New database'
+                                                : 'Rename'}
                                 </div>
                                 <button
                                     type="button"
@@ -731,10 +773,12 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project }) => {
                                 onChange={(e) => setPrompt({ ...prompt, value: e.target.value })}
                                 placeholder={
                                     prompt.mode === 'create-file'
-                                        ? 'combat-notes.md'
+                                        ? 'notes.md'
                                         : prompt.mode === 'create-folder'
-                                            ? 'Images'
-                                            : 'New name'
+                                            ? 'Folder'
+                                            : prompt.mode === 'create-database'
+                                                ? 'Roadmap'
+                                                : 'New name'
                                 }
                                 className="w-full rounded-lg border border-white/15 bg-[#151515] px-3 py-1.5 text-sm text-white outline-none focus:border-sky-400"
                             />

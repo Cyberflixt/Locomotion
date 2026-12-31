@@ -1,7 +1,7 @@
 import React from 'react';
-import { FileText, Settings, Table2 } from 'lucide-react';
+import { FileText, Settings } from 'lucide-react';
 
-export type AppTab = 'settings' | 'docs' | 'database';
+export type AppTab = 'settings' | 'docs';
 
 interface SidebarNavProps {
     activeTab: AppTab;
@@ -11,7 +11,6 @@ interface SidebarNavProps {
 const ITEMS: Array<{ id: AppTab; label: string; icon: React.ReactNode }> = [
     { id: 'settings', label: 'Project settings', icon: <Settings className="h-4 w-4" /> },
     { id: 'docs', label: 'Documents', icon: <FileText className="h-4 w-4" /> },
-    { id: 'database', label: 'Database', icon: <Table2 className="h-4 w-4" /> },
 ];
 
 export const SidebarNav: React.FC<SidebarNavProps> = ({ activeTab, onSelectTab }) => {
@@ -27,8 +26,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ activeTab, onSelectTab }
                         title={item.label}
                         aria-label={item.label}
                         className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors ${active
-                                ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/50'
-                                : 'text-neutral-400 hover:bg-white/10 hover:text-neutral-100'
+                            ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/50'
+                            : 'text-neutral-400 hover:bg-white/10 hover:text-neutral-100'
                             }`}
                     >
                         {item.icon}

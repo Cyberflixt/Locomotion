@@ -49,6 +49,12 @@ const api: DbApi = {
   readDocBinaryBase64: (relativePath) =>
     ipcRenderer.invoke('docs:readBinary', relativePath),
   saveClipboardNativeImage: () => ipcRenderer.invoke('docs:saveClipboardNativeImage'),
+
+  createDocDatabase: (parentPath, name) =>
+    ipcRenderer.invoke('docs:createDatabase', { parentPath, name }),
+  readDocDatabase: (relativePath) => ipcRenderer.invoke('docs:readDatabase', relativePath),
+  writeDocDatabase: (relativePath, data) =>
+    ipcRenderer.invoke('docs:writeDatabase', { relativePath, data }),
 };
 
 contextBridge.exposeInMainWorld('db', api);

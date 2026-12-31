@@ -6,6 +6,12 @@ export type DateShowMode = 'target' | 'remaining';
 
 export type DateFormatMode = 'local' | 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY/MM/DD';
 
+export interface DatabaseFileData {
+  columns: ColumnDef[];
+  enumOptions: EnumOption[];
+  rows: RowRecord[];
+}
+
 export type DocSortMode =
   | 'name-asc'
   | 'name-desc'
@@ -18,7 +24,7 @@ export interface DocEntry {
   name: string;
   relativePath: string; // e.g. "Guides/combat.md" or "Images"
   parentPath: string;   // "" for docs root, or "Images"
-  kind: 'file' | 'folder';
+  kind: 'file' | 'folder' | 'database';
   extension: string;    // ".md", ".png", "" for folders
   createdAt: number;    // ms epoch
   modifiedAt: number;   // ms epoch
@@ -121,6 +127,10 @@ export interface DbApi {
   pickImageFile: () => Promise<string | null>;
   readDocBinaryBase64: (relativePath: string) => Promise<{ mime: string; dataUrl: string }>;
   saveClipboardNativeImage: () => Promise<string | null>;
+
+  createDocDatabase: (parentPath: string, name: string) => Promise<string>;
+  readDocDatabase: (relativePath: string) => Promise<DatabaseFileData>;
+  writeDocDatabase: (relativePath: string, data: DatabaseFileData) => Promise<void>;
 }
 
 declare global {
