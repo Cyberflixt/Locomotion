@@ -164,12 +164,6 @@ export const ProjectSettingsView: React.FC<ProjectSettingsViewProps> = ({
                     <div>
                         Root folder: <span className="font-mono text-neutral-200">{project.rootPath}</span>
                     </div>
-                    <div>
-                        Database: <span className="font-mono text-neutral-200">{project.dbPath}</span>
-                    </div>
-                    <div>
-                        Documents: <span className="font-mono text-neutral-200">{project.docsPath}</span>
-                    </div>
                 </div>
 
                 <div className="flex flex-wrap gap-2 pt-2">

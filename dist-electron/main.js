@@ -58,7 +58,7 @@ function resolveMediaTarget(rawPath) {
     if (path_1.default.isAbsolute(cleaned)) {
         return cleaned;
     }
-    return resolveInsideDocs(cleaned);
+    return resolveInsideProject(cleaned);
 }
 const userDataPath = electron_1.app.getPath('userData');
 const registryPath = path_1.default.join(userDataPath, 'projects.json');
@@ -66,16 +66,16 @@ const schemaPath = path_1.default.join(__dirname, 'schema.sql');
 let SQL;
 let db;
 let activeProject;
-function getDocsRoot() {
-    const docsRoot = path_1.default.resolve(activeProject.rootPath, 'docs');
-    fs_1.default.mkdirSync(docsRoot, { recursive: true });
-    return docsRoot;
+function getProjectRoot() {
+    const projRoot = path_1.default.resolve(activeProject.rootPath);
+    fs_1.default.mkdirSync(projRoot, { recursive: true });
+    return projRoot;
 }
-function resolveInsideDocs(relativePath) {
-    const docsRoot = getDocsRoot();
+function resolveInsideProject(relativePath) {
+    const projRoot = getProjectRoot();
     const normalized = relativePath.replace(/^\/+/, '');
-    const resolved = path_1.default.resolve(docsRoot, normalized);
-    if (resolved !== docsRoot && !resolved.startsWith(docsRoot + path_1.default.sep)) {
+    const resolved = path_1.default.resolve(projRoot, normalized);
+    if (resolved !== projRoot && !resolved.startsWith(projRoot + path_1.default.sep)) {
         throw new Error('Path escapes project docs directory');
     }
     return resolved;
@@ -112,6 +112,8 @@ function walkDocs(dir, docsRoot, out) {
         // skip hidden folder starting with .
         if (entry.name.length > 0 && entry.name[0] === '.')
             continue;
+        if (entry.name === "locomotion.sqlite")
+            continue; // hide db
         const full = path_1.default.join(dir, entry.name);
         const stat = fs_1.default.statSync(full);
         const rel = toPosixRel(docsRoot, full);
@@ -136,7 +138,6 @@ function toProjectInfo(p) {
     return {
         ...p,
         dbPath: path_1.default.join(p.rootPath, 'locomotion.sqlite'),
-        docsPath: path_1.default.join(p.rootPath, 'docs'),
     };
 }
 function sanitizeFolderName(name) {
@@ -172,7 +173,6 @@ function saveDb() {
         return;
     const info = toProjectInfo(activeProject);
     fs_1.default.mkdirSync(info.rootPath, { recursive: true });
-    fs_1.default.mkdirSync(info.docsPath, { recursive: true });
     const data = db.export();
     fs_1.default.writeFileSync(info.dbPath, Buffer.from(data));
 }
@@ -257,7 +257,6 @@ function openDatabaseForProject(project) {
     activeProject = project;
     const info = toProjectInfo(project);
     fs_1.default.mkdirSync(info.rootPath, { recursive: true });
-    fs_1.default.mkdirSync(info.docsPath, { recursive: true });
     if (fs_1.default.existsSync(info.dbPath)) {
         db = new SQL.Database(fs_1.default.readFileSync(info.dbPath));
     }
@@ -593,14 +592,14 @@ function registerIpc() {
         saveDb();
     });
     electron_1.ipcMain.handle('docs:list', () => {
-        const docsRoot = getDocsRoot();
+        const docsRoot = getProjectRoot();
         const out = [];
         walkDocs(docsRoot, docsRoot, out);
         return out;
     });
     electron_1.ipcMain.handle('docs:createFile', (_, { parentPath, name }) => {
-        const docsRoot = getDocsRoot();
-        const parentDir = resolveInsideDocs(parentPath || '');
+        const docsRoot = getProjectRoot();
+        const parentDir = resolveInsideProject(parentPath || '');
         fs_1.default.mkdirSync(parentDir, { recursive: true });
         const safeName = sanitizeEntryName(name, true);
         const target = nextAvailablePath(path_1.default.join(parentDir, safeName));
@@ -609,8 +608,8 @@ function registerIpc() {
         return toPosixRel(docsRoot, target);
     });
     electron_1.ipcMain.handle('docs:createFolder', (_, { parentPath, name }) => {
-        const docsRoot = getDocsRoot();
-        const parentDir = resolveInsideDocs(parentPath || '');
+        const docsRoot = getProjectRoot();
+        const parentDir = resolveInsideProject(parentPath || '');
         fs_1.default.mkdirSync(parentDir, { recursive: true });
         const safeName = sanitizeEntryName(name, false);
         const target = nextAvailablePath(path_1.default.join(parentDir, safeName));
@@ -618,8 +617,8 @@ function registerIpc() {
         return toPosixRel(docsRoot, target);
     });
     electron_1.ipcMain.handle('docs:rename', (_, { relativePath, newName }) => {
-        const docsRoot = getDocsRoot();
-        const src = resolveInsideDocs(relativePath);
+        const docsRoot = getProjectRoot();
+        const src = resolveInsideProject(relativePath);
         const isFile = fs_1.default.statSync(src).isFile();
         const safeName = sanitizeEntryName(newName, isFile);
         const dest = path_1.default.join(path_1.default.dirname(src), safeName);
@@ -632,13 +631,13 @@ function registerIpc() {
         return toPosixRel(docsRoot, dest);
     });
     electron_1.ipcMain.handle('docs:delete', (_, relativePath) => {
-        const target = resolveInsideDocs(relativePath);
+        const target = resolveInsideProject(relativePath);
         fs_1.default.rmSync(target, { recursive: true, force: true });
     });
     electron_1.ipcMain.handle('docs:move', (_, { sourceRelativePath, destFolderPath }) => {
-        const docsRoot = getDocsRoot();
-        const src = resolveInsideDocs(sourceRelativePath);
-        const destDir = resolveInsideDocs(destFolderPath || '');
+        const docsRoot = getProjectRoot();
+        const src = resolveInsideProject(sourceRelativePath);
+        const destDir = resolveInsideProject(destFolderPath || '');
         fs_1.default.mkdirSync(destDir, { recursive: true });
         const dest = nextAvailablePath(path_1.default.join(destDir, path_1.default.basename(src)));
         if (dest === src || dest.startsWith(src + path_1.default.sep)) {
@@ -648,16 +647,16 @@ function registerIpc() {
         return toPosixRel(docsRoot, dest);
     });
     electron_1.ipcMain.handle('docs:copy', (_, { sourceRelativePath, destFolderPath }) => {
-        const docsRoot = getDocsRoot();
-        const src = resolveInsideDocs(sourceRelativePath);
-        const destDir = resolveInsideDocs(destFolderPath || '');
+        const docsRoot = getProjectRoot();
+        const src = resolveInsideProject(sourceRelativePath);
+        const destDir = resolveInsideProject(destFolderPath || '');
         fs_1.default.mkdirSync(destDir, { recursive: true });
         const dest = nextAvailablePath(path_1.default.join(destDir, path_1.default.basename(src)));
         fs_1.default.cpSync(src, dest, { recursive: true });
         return toPosixRel(docsRoot, dest);
     });
     electron_1.ipcMain.handle('docs:reveal', async (_, relativePath) => {
-        const target = relativePath ? resolveInsideDocs(relativePath) : getDocsRoot();
+        const target = relativePath ? resolveInsideProject(relativePath) : getProjectRoot();
         if (fs_1.default.existsSync(target) && fs_1.default.statSync(target).isDirectory()) {
             await electron_1.shell.openPath(target);
         }
@@ -666,11 +665,11 @@ function registerIpc() {
         }
     });
     electron_1.ipcMain.handle('docs:readText', (_, relativePath) => {
-        const target = resolveInsideDocs(relativePath);
+        const target = resolveInsideProject(relativePath);
         return fs_1.default.readFileSync(target, 'utf-8');
     });
     electron_1.ipcMain.handle('docs:writeText', (_, { relativePath, content }) => {
-        const target = resolveInsideDocs(relativePath);
+        const target = resolveInsideProject(relativePath);
         fs_1.default.writeFileSync(target, content, 'utf-8');
     });
     electron_1.ipcMain.handle('docs:resolveMediaUrl', (_, rawPath) => {
@@ -694,7 +693,7 @@ function registerIpc() {
         if (res.canceled || res.filePaths.length === 0)
             return null;
         const chosen = res.filePaths[0];
-        const docsRoot = getDocsRoot();
+        const docsRoot = getProjectRoot();
         const rel = path_1.default.relative(docsRoot, chosen);
         if (!rel.startsWith('..') && !path_1.default.isAbsolute(rel)) {
             return rel.split(path_1.default.sep).join('/');
@@ -702,7 +701,7 @@ function registerIpc() {
         return chosen;
     });
     electron_1.ipcMain.handle('docs:saveClipboardImage', (_, { base64Data, mimeType }) => {
-        const docsRoot = getDocsRoot();
+        const docsRoot = getProjectRoot();
         const imagesDir = path_1.default.join(docsRoot, '.images');
         const extMap = {
             'image/png': '.png',
@@ -722,14 +721,14 @@ function registerIpc() {
         const img = electron_1.clipboard.readImage();
         if (img.isEmpty())
             return null;
-        const docsRoot = getDocsRoot();
+        const docsRoot = getProjectRoot();
         const imagesDir = path_1.default.join(docsRoot, '.images');
         const fullPath = nextUniqueImagePath(imagesDir, '.png');
         fs_1.default.writeFileSync(fullPath, img.toPNG());
         return `.images/${path_1.default.basename(fullPath)}`;
     });
     electron_1.ipcMain.handle('docs:readBinary', (_, relativePath) => {
-        const fullPath = resolveInsideDocs(relativePath);
+        const fullPath = resolveInsideProject(relativePath);
         const ext = path_1.default.extname(fullPath).toLowerCase();
         const mimeMap = {
             '.png': 'image/png',
@@ -745,8 +744,8 @@ function registerIpc() {
         return { mime, dataUrl: `data:${mime};base64,${b64}` };
     });
     electron_1.ipcMain.handle('docs:createDatabase', (_, { parentPath, name }) => {
-        const docsRoot = getDocsRoot();
-        const parentDir = resolveInsideDocs(parentPath || '');
+        const docsRoot = getProjectRoot();
+        const parentDir = resolveInsideProject(parentPath || '');
         fs_1.default.mkdirSync(parentDir, { recursive: true });
         const base = name.trim().replace(/\.db\.json$/i, '') || 'Untitled Database';
         const safeName = sanitizeEntryName(`${base}${DB_EXT}`, false);
@@ -755,7 +754,7 @@ function registerIpc() {
         return toPosixRel(docsRoot, target);
     });
     electron_1.ipcMain.handle('docs:readDatabase', (_, relativePath) => {
-        const target = resolveInsideDocs(relativePath);
+        const target = resolveInsideProject(relativePath);
         if (!fs_1.default.existsSync(target)) {
             return createDefaultDatabaseData();
         }
@@ -767,7 +766,7 @@ function registerIpc() {
         };
     });
     electron_1.ipcMain.handle('docs:writeDatabase', (_, { relativePath, data }) => {
-        const target = resolveInsideDocs(relativePath);
+        const target = resolveInsideProject(relativePath);
         fs_1.default.writeFileSync(target, JSON.stringify(data, null, 2), 'utf-8');
     });
 }

@@ -59,7 +59,7 @@ function resolveMediaTarget(rawPath: string): string {
   if (path.isAbsolute(cleaned)) {
     return cleaned;
   }
-  return resolveInsideDocs(cleaned);
+  return resolveInsideProject(cleaned);
 }
 
 interface StoredProject {
@@ -82,17 +82,17 @@ let SQL: SqlJsStatic;
 let db: SqlJsDatabase;
 let activeProject: StoredProject;
 
-function getDocsRoot(): string {
-  const docsRoot = path.resolve(activeProject.rootPath, 'docs');
-  fs.mkdirSync(docsRoot, { recursive: true });
-  return docsRoot;
+function getProjectRoot(): string {
+  const projRoot = path.resolve(activeProject.rootPath);
+  fs.mkdirSync(projRoot, { recursive: true });
+  return projRoot;
 }
 
-function resolveInsideDocs(relativePath: string): string {
-  const docsRoot = getDocsRoot();
+function resolveInsideProject(relativePath: string): string {
+  const projRoot = getProjectRoot();
   const normalized = relativePath.replace(/^\/+/, '');
-  const resolved = path.resolve(docsRoot, normalized);
-  if (resolved !== docsRoot && !resolved.startsWith(docsRoot + path.sep)) {
+  const resolved = path.resolve(projRoot, normalized);
+  if (resolved !== projRoot && !resolved.startsWith(projRoot + path.sep)) {
     throw new Error('Path escapes project docs directory');
   }
   return resolved;
@@ -129,6 +129,7 @@ function walkDocs(dir: string, docsRoot: string, out: DocEntry[]) {
   for (const entry of entries) {
     // skip hidden folder starting with .
     if (entry.name.length > 0 && entry.name[0] === '.') continue;
+    if (entry.name === "locomotion.sqlite") continue; // hide db
 
     const full = path.join(dir, entry.name);
     const stat = fs.statSync(full);
@@ -157,7 +158,6 @@ function toProjectInfo(p: StoredProject): ProjectInfo {
   return {
     ...p,
     dbPath: path.join(p.rootPath, 'locomotion.sqlite'),
-    docsPath: path.join(p.rootPath, 'docs'),
   };
 }
 
@@ -195,7 +195,6 @@ function saveDb() {
   if (!activeProject || !db) return;
   const info = toProjectInfo(activeProject);
   fs.mkdirSync(info.rootPath, { recursive: true });
-  fs.mkdirSync(info.docsPath, { recursive: true });
   const data = db.export();
   fs.writeFileSync(info.dbPath, Buffer.from(data));
 }
@@ -294,7 +293,6 @@ function openDatabaseForProject(project: StoredProject) {
   activeProject = project;
   const info = toProjectInfo(project);
   fs.mkdirSync(info.rootPath, { recursive: true });
-  fs.mkdirSync(info.docsPath, { recursive: true });
 
   if (fs.existsSync(info.dbPath)) {
     db = new SQL.Database(fs.readFileSync(info.dbPath));
@@ -759,7 +757,7 @@ function registerIpc() {
   );
 
   ipcMain.handle('docs:list', () => {
-    const docsRoot = getDocsRoot();
+    const docsRoot = getProjectRoot();
     const out: DocEntry[] = [];
     walkDocs(docsRoot, docsRoot, out);
     return out;
@@ -768,8 +766,8 @@ function registerIpc() {
   ipcMain.handle(
     'docs:createFile',
     (_, { parentPath, name }: { parentPath: string; name: string }) => {
-      const docsRoot = getDocsRoot();
-      const parentDir = resolveInsideDocs(parentPath || '');
+      const docsRoot = getProjectRoot();
+      const parentDir = resolveInsideProject(parentPath || '');
       fs.mkdirSync(parentDir, { recursive: true });
       const safeName = sanitizeEntryName(name, true);
       const target = nextAvailablePath(path.join(parentDir, safeName));
@@ -782,8 +780,8 @@ function registerIpc() {
   ipcMain.handle(
     'docs:createFolder',
     (_, { parentPath, name }: { parentPath: string; name: string }) => {
-      const docsRoot = getDocsRoot();
-      const parentDir = resolveInsideDocs(parentPath || '');
+      const docsRoot = getProjectRoot();
+      const parentDir = resolveInsideProject(parentPath || '');
       fs.mkdirSync(parentDir, { recursive: true });
       const safeName = sanitizeEntryName(name, false);
       const target = nextAvailablePath(path.join(parentDir, safeName));
@@ -795,8 +793,8 @@ function registerIpc() {
   ipcMain.handle(
     'docs:rename',
     (_, { relativePath, newName }: { relativePath: string; newName: string }) => {
-      const docsRoot = getDocsRoot();
-      const src = resolveInsideDocs(relativePath);
+      const docsRoot = getProjectRoot();
+      const src = resolveInsideProject(relativePath);
       const isFile = fs.statSync(src).isFile();
       const safeName = sanitizeEntryName(newName, isFile);
       const dest = path.join(path.dirname(src), safeName);
@@ -811,7 +809,7 @@ function registerIpc() {
   );
 
   ipcMain.handle('docs:delete', (_, relativePath: string) => {
-    const target = resolveInsideDocs(relativePath);
+    const target = resolveInsideProject(relativePath);
     fs.rmSync(target, { recursive: true, force: true });
   });
 
@@ -821,9 +819,9 @@ function registerIpc() {
       _,
       { sourceRelativePath, destFolderPath }: { sourceRelativePath: string; destFolderPath: string }
     ) => {
-      const docsRoot = getDocsRoot();
-      const src = resolveInsideDocs(sourceRelativePath);
-      const destDir = resolveInsideDocs(destFolderPath || '');
+      const docsRoot = getProjectRoot();
+      const src = resolveInsideProject(sourceRelativePath);
+      const destDir = resolveInsideProject(destFolderPath || '');
       fs.mkdirSync(destDir, { recursive: true });
 
       const dest = nextAvailablePath(path.join(destDir, path.basename(src)));
@@ -841,9 +839,9 @@ function registerIpc() {
       _,
       { sourceRelativePath, destFolderPath }: { sourceRelativePath: string; destFolderPath: string }
     ) => {
-      const docsRoot = getDocsRoot();
-      const src = resolveInsideDocs(sourceRelativePath);
-      const destDir = resolveInsideDocs(destFolderPath || '');
+      const docsRoot = getProjectRoot();
+      const src = resolveInsideProject(sourceRelativePath);
+      const destDir = resolveInsideProject(destFolderPath || '');
       fs.mkdirSync(destDir, { recursive: true });
 
       const dest = nextAvailablePath(path.join(destDir, path.basename(src)));
@@ -853,7 +851,7 @@ function registerIpc() {
   );
 
   ipcMain.handle('docs:reveal', async (_, relativePath: string) => {
-    const target = relativePath ? resolveInsideDocs(relativePath) : getDocsRoot();
+    const target = relativePath ? resolveInsideProject(relativePath) : getProjectRoot();
     if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
       await shell.openPath(target);
     } else {
@@ -862,14 +860,14 @@ function registerIpc() {
   });
 
   ipcMain.handle('docs:readText', (_, relativePath: string) => {
-    const target = resolveInsideDocs(relativePath);
+    const target = resolveInsideProject(relativePath);
     return fs.readFileSync(target, 'utf-8');
   });
 
   ipcMain.handle(
     'docs:writeText',
     (_, { relativePath, content }: { relativePath: string; content: string }) => {
-      const target = resolveInsideDocs(relativePath);
+      const target = resolveInsideProject(relativePath);
       fs.writeFileSync(target, content, 'utf-8');
     }
   );
@@ -895,7 +893,7 @@ function registerIpc() {
     const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     if (res.canceled || res.filePaths.length === 0) return null;
     const chosen = res.filePaths[0];
-    const docsRoot = getDocsRoot();
+    const docsRoot = getProjectRoot();
     const rel = path.relative(docsRoot, chosen);
     if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
       return rel.split(path.sep).join('/');
@@ -906,7 +904,7 @@ function registerIpc() {
   ipcMain.handle(
     'docs:saveClipboardImage',
     (_, { base64Data, mimeType }: { base64Data: string; mimeType: string }) => {
-      const docsRoot = getDocsRoot();
+      const docsRoot = getProjectRoot();
       const imagesDir = path.join(docsRoot, '.images');
 
       const extMap: Record<string, string> = {
@@ -928,7 +926,7 @@ function registerIpc() {
   ipcMain.handle('docs:saveClipboardNativeImage', () => {
     const img = clipboard.readImage();
     if (img.isEmpty()) return null;
-    const docsRoot = getDocsRoot();
+    const docsRoot = getProjectRoot();
     const imagesDir = path.join(docsRoot, '.images');
     const fullPath = nextUniqueImagePath(imagesDir, '.png');
     fs.writeFileSync(fullPath, img.toPNG());
@@ -936,7 +934,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('docs:readBinary', (_, relativePath: string) => {
-    const fullPath = resolveInsideDocs(relativePath);
+    const fullPath = resolveInsideProject(relativePath);
     const ext = path.extname(fullPath).toLowerCase();
     const mimeMap: Record<string, string> = {
       '.png': 'image/png',
@@ -955,8 +953,8 @@ function registerIpc() {
   ipcMain.handle(
     'docs:createDatabase',
     (_, { parentPath, name }: { parentPath: string; name: string }) => {
-      const docsRoot = getDocsRoot();
-      const parentDir = resolveInsideDocs(parentPath || '');
+      const docsRoot = getProjectRoot();
+      const parentDir = resolveInsideProject(parentPath || '');
       fs.mkdirSync(parentDir, { recursive: true });
 
       const base = name.trim().replace(/\.db\.json$/i, '') || 'Untitled Database';
@@ -968,7 +966,7 @@ function registerIpc() {
   );
 
   ipcMain.handle('docs:readDatabase', (_, relativePath: string): DatabaseFileData => {
-    const target = resolveInsideDocs(relativePath);
+    const target = resolveInsideProject(relativePath);
     if (!fs.existsSync(target)) {
       return createDefaultDatabaseData();
     }
@@ -983,7 +981,7 @@ function registerIpc() {
   ipcMain.handle(
     'docs:writeDatabase',
     (_, { relativePath, data }: { relativePath: string; data: DatabaseFileData }) => {
-      const target = resolveInsideDocs(relativePath);
+      const target = resolveInsideProject(relativePath);
       fs.writeFileSync(target, JSON.stringify(data, null, 2), 'utf-8');
     }
   );

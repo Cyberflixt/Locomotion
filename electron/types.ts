@@ -69,7 +69,6 @@ export interface ProjectInfo {
   name: string;
   rootPath: string;
   dbPath: string;
-  docsPath: string;
   createdAt: string;
 }
 

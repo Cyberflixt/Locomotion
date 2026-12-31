@@ -114,7 +114,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
         setClipboardPath(null);
         setExpandedFolders(new Set());
         refreshEntries();
-    }, [project.id, project.docsPath, refreshEntries]);
+    }, [project.id, refreshEntries]);
 
     useEffect(() => {
         const onMouseMove = (e: MouseEvent) => {
@@ -570,7 +570,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
                         <div className="text-sm font-medium text-neutral-200">Documents</div>
                         <p className="text-xs text-neutral-500">
                             Select a note or file from the tree. Storage:{' '}
-                            <span className="font-mono text-neutral-400">{project.docsPath}</span>
+                            <span className="font-mono text-neutral-400">{project.rootPath}</span>
                         </p>
                     </div>
                 </div>
