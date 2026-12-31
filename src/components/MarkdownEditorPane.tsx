@@ -121,10 +121,29 @@ function renderInlineMarkdown(
     onOpenLink: (target: string) => void
 ): React.ReactNode[] {
     const tokenRegex =
-        /(\[\[[^\]]+\]\]|<mark\b[^>]*>[\s\S]*?<\/mark>|<span\b[^>]*>[\s\S]*?<\/span>|<u>[\s\S]*?<\/u>|\*\*\*\*[^*]+\*\*\*\*|\*\*[^*]+\*\*|\*[^*]+\*)/g;
+        /(\[[^\]]+\]\([^)]+\)|\[\[[^\]]+\]\]|<mark\b[^>]*>[\s\S]*?<\/mark>|<span\b[^>]*>[\s\S]*?<\/span>|<u>[\s\S]*?<\/u>|\*\*\*\*[^*]+\*\*\*\*|\*\*[^*]+\*\*|\*[^*]+\*)/g;
     const parts = text.split(tokenRegex).filter(Boolean);
 
     return parts.map((part, idx) => {
+        const mdLink = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(part);
+        if (mdLink) {
+            const label = mdLink[1].trim();
+            const target = mdLink[2].trim();
+            return (
+                <button
+                    key={idx}
+                    type="button"
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenLink(target);
+                    }}
+                    className="mx-0.5 inline rounded bg-sky-500/15 px-1 text-sky-300 underline decoration-sky-400/60 hover:bg-sky-500/25"
+                >
+                    {label}
+                </button>
+            );
+        }
+
         const wiki = /^\[\[([^\]]+)\]\]$/.exec(part);
         if (wiki) {
             const target = wiki[1].trim();
@@ -494,9 +513,13 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
     };
 
     const handleOpenLinkTarget = (target: string) => {
-        const normalized = target.endsWith('.md') ? target : `${target}.md`;
+        const cleaned = decodeURIComponent(target.trim()).replace(/^\.\//, '');
+        const normalized = cleaned.endsWith('.md') ? cleaned : `${cleaned}.md`;
         const exact = docFiles.find(
-            (f) => f.relativePath === target || f.relativePath === normalized || f.name === normalized
+            (f) =>
+                f.relativePath === cleaned ||
+                f.relativePath === normalized ||
+                f.name === normalized
         );
         if (exact) onOpenEntry(exact.relativePath);
     };
@@ -547,7 +570,8 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
             </div>
 
             {/* Banner + Title */}
-            <div className="mx-auto w-full max-w-4xl px-6 pt-5" onClick={(e) => e.stopPropagation()}>
+            {/* Banner + Title */}
+            <div className="w-full pt-0" onClick={(e) => e.stopPropagation()}>
                 {doc.bannerSrc && bannerUrl ? (
                     <div
                         onContextMenu={(e) => {
@@ -567,37 +591,57 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                             if (!repositioningBanner) return;
                             bannerDragRef.current = { startY: e.clientY, startPosY: doc.bannerPosY };
                         }}
-                        className={`relative h-56 w-full overflow-hidden rounded-xl border border-white/10 bg-[#141414] ${repositioningBanner ? 'cursor-ns-resize ring-2 ring-sky-400' : ''
+                        className={`relative mb-6 h-56 w-full ${repositioningBanner ? 'cursor-ns-resize ring-2 ring-sky-400' : ''
                             }`}
                     >
-                        <img
-                            src={bannerUrl}
-                            alt="banner"
-                            draggable={false}
-                            style={{ objectPosition: `50% ${doc.bannerPosY}%` }}
-                            className="h-full w-full select-none object-cover"
-                        />
-                        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/75 to-transparent" />
-                        <div className="absolute bottom-3 left-4">
-                            <input
-                                value={doc.title}
-                                onChange={(e) => scheduleSave({ ...doc, title: e.target.value })}
-                                className="rounded-lg border border-white/15 bg-[#252a32]/95 px-3 py-1.5 text-lg font-semibold text-white shadow-lg outline-none focus:border-sky-400"
+                        {/* Full-width edge-to-edge image frame */}
+                        <div className="relative h-full w-full overflow-hidden border-b border-white/10 bg-[#141414]">
+                            <img
+                                src={bannerUrl}
+                                alt="banner"
+                                draggable={false}
+                                style={{ objectPosition: `50% ${doc.bannerPosY}%` }}
+                                className="h-full w-full select-none object-cover"
                             />
+                            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/65 to-transparent" />
                         </div>
+
+                        {/* Title pill aligned with the max-w-4xl px-6 body column */}
+                        <div className="pointer-events-none absolute inset-x-0 -bottom-5 z-10">
+                            <div className="mx-auto w-full max-w-4xl px-6">
+                                <div className="pointer-events-auto relative ml-10 inline-flex items-center rounded-lg border border-white/15 bg-[#252a32]/95 px-3 py-1.5 shadow-lg backdrop-blur-sm focus-within:border-sky-400">
+                                    <span
+                                        aria-hidden="true"
+                                        className="invisible whitespace-pre text-2xl font-semibold leading-tight"
+                                    >
+                                        {doc.title || 'Untitled'}
+                                    </span>
+                                    <input
+                                        value={doc.title}
+                                        onChange={(e) => scheduleSave({ ...doc, title: e.target.value })}
+                                        placeholder="Untitled"
+                                        aria-label="Document title"
+                                        className="absolute inset-0 w-full bg-transparent px-3 py-1.5 text-2xl font-semibold leading-tight text-white outline-none"
+                                    />
+                                </div>
+                            </div>
+                        </div>
+
                         {repositioningBanner && (
-                            <div className="pointer-events-none absolute right-3 top-3 rounded bg-black/75 px-2 py-1 text-[11px] text-sky-200">
+                            <div className="pointer-events-none absolute right-4 top-3 z-10 rounded bg-black/75 px-2 py-1 text-[11px] text-sky-200">
                                 Drag vertically to reposition
                             </div>
                         )}
                     </div>
                 ) : (
-                    <input
-                        value={doc.title}
-                        onChange={(e) => scheduleSave({ ...doc, title: e.target.value })}
-                        placeholder="Untitled"
-                        className="w-full bg-transparent text-3xl font-bold text-white outline-none"
-                    />
+                    <div className="mx-auto w-full max-w-4xl px-6 pt-5">
+                        <input
+                            value={doc.title}
+                            onChange={(e) => scheduleSave({ ...doc, title: e.target.value })}
+                            placeholder="Untitled"
+                            className="w-full bg-transparent text-3xl font-bold text-white outline-none"
+                        />
+                    </div>
                 )}
             </div>
 
@@ -993,9 +1037,12 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                         onClick={() => {
                                             const { lineIndex, selStart, selEnd } = linkPickerTarget;
                                             const line = doc.lines[lineIndex] ?? '';
+                                            const selected = line.slice(selStart, selEnd).trim();
+                                            const label = selected || f.name.replace(/\.md$/i, '');
+                                            const replacement = `[${label}](${f.relativePath})`;
                                             updateLine(
                                                 lineIndex,
-                                                line.slice(0, selStart) + `[[${f.relativePath}]]` + line.slice(selEnd)
+                                                line.slice(0, selStart) + replacement + line.slice(selEnd)
                                             );
                                             setLinkPickerTarget(null);
                                         }}
