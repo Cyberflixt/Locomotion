@@ -506,13 +506,16 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
         <div
             ref={scrollContainerRef}
             onScroll={() => {
-                const lock = scrollRestoreLockRef.current;
                 const el = scrollContainerRef.current;
+                const lock = scrollRestoreLockRef.current;
                 if (el && lock.top !== null && performance.now() < lock.until) {
                     if (Math.abs(el.scrollTop - lock.top) > 1) {
                         el.scrollTop = lock.top;
                         return;
                     }
+                }
+                if (el) {
+                    el.dataset.lastScrollTop = String(el.scrollTop);
                 }
                 cmViewRef.current?.requestMeasure();
             }}
