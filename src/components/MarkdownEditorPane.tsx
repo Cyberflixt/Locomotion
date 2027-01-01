@@ -75,316 +75,6 @@ function serializeMarkdownDoc(doc: ParsedDoc): string {
     return doc.body ? `${header}\n\n${doc.body}` : `${header}\n`;
 }
 
-function useResolvedMediaUrl(rawPath: string | null) {
-    const [url, setUrl] = useState<string | null>(null);
-    const [fallbackUsed, setFallbackUsed] = useState(false);
-
-    useEffect(() => {
-        let cancelled = false;
-        setFallbackUsed(false);
-
-        if (!rawPath) {
-            setUrl(null);
-            return;
-        }
-
-        window.db
-            .resolveDocMediaUrl(rawPath)
-            .then((resolved) => {
-                if (!cancelled) setUrl(resolved);
-            })
-            .catch(() => {
-                if (!cancelled) setUrl(null);
-            });
-
-        return () => {
-            cancelled = true;
-        };
-    }, [rawPath]);
-
-    const onImageError = useCallback(async () => {
-        if (!rawPath || fallbackUsed) return;
-        setFallbackUsed(true);
-
-        const isAbs = rawPath.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(rawPath);
-        if (isAbs || rawPath.startsWith('locomotion-media://')) return;
-
-        try {
-            const res = await window.db.readDocBinaryBase64(rawPath);
-            setUrl(res.dataUrl);
-        } catch {
-            // Ignore
-        }
-    }, [rawPath, fallbackUsed]);
-
-    return { url, onImageError };
-}
-
-type InlineRun =
-    | { kind: 'text'; start: number; end: number; text: string }
-    | {
-        kind: 'styled';
-        start: number;
-        end: number;
-        openMarker: string;
-        closeMarker: string;
-        content: string;
-        bold?: boolean;
-        italic?: boolean;
-        underline?: boolean;
-        bg?: string;
-        color?: string;
-    }
-    | {
-        kind: 'link';
-        start: number;
-        end: number;
-        openMarker: string;
-        closeMarker: string;
-        label: string;
-        target: string;
-        isWiki: boolean;
-    }
-    | {
-        kind: 'image';
-        start: number;
-        end: number;
-        raw: string;
-        alt: string;
-        src: string;
-    };
-
-const INLINE_TOKEN_RE =
-    /(!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|\[\[[^\]]+\]\]|<mark\b[^>]*style="background-color:\s*([^";]+)[^"]*"[^>]*>([\s\S]*?)<\/mark>|<span\b[^>]*style="color:\s*([^";]+)[^"]*"[^>]*>([\s\S]*?)<\/span>|<u>([\s\S]*?)<\/u>|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/gi;
-
-function parseInlineRuns(text: string): InlineRun[] {
-    const runs: InlineRun[] = [];
-    let lastIndex = 0;
-    INLINE_TOKEN_RE.lastIndex = 0;
-
-    let match: RegExpExecArray | null;
-    while ((match = INLINE_TOKEN_RE.exec(text)) !== null) {
-        const start = match.index;
-        const raw = match[0];
-        const end = start + raw.length;
-
-        if (start > lastIndex) {
-            runs.push({
-                kind: 'text',
-                start: lastIndex,
-                end: start,
-                text: text.slice(lastIndex, start),
-            });
-        }
-
-        const imgMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(raw);
-        if (imgMatch) {
-            runs.push({
-                kind: 'image',
-                start,
-                end,
-                raw,
-                alt: imgMatch[1],
-                src: imgMatch[2].trim(),
-            });
-        } else {
-            const mdLink = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(raw);
-            const wikiLink = /^\[\[([^\]]+)\]\]$/.exec(raw);
-            const markMatch =
-                /^<mark\b[^>]*style="background-color:\s*([^";]+)[^"]*"[^>]*>([\s\S]*?)<\/mark>$/i.exec(raw);
-            const spanMatch =
-                /^<span\b[^>]*style="color:\s*([^";]+)[^"]*"[^>]*>([\s\S]*?)<\/span>$/i.exec(raw);
-            const uMatch = /^<u>([\s\S]*?)<\/u>$/i.exec(raw);
-
-            if (mdLink) {
-                runs.push({
-                    kind: 'link',
-                    start,
-                    end,
-                    openMarker: '[',
-                    closeMarker: `](${mdLink[2]})`,
-                    label: mdLink[1],
-                    target: mdLink[2].trim(),
-                    isWiki: false,
-                });
-            } else if (wikiLink) {
-                runs.push({
-                    kind: 'link',
-                    start,
-                    end,
-                    openMarker: '[[',
-                    closeMarker: ']]',
-                    label: wikiLink[1],
-                    target: wikiLink[1].trim(),
-                    isWiki: true,
-                });
-            } else if (markMatch) {
-                const openEnd = raw.indexOf('>') + 1;
-                const closeStart = raw.length - '</mark>'.length;
-                runs.push({
-                    kind: 'styled',
-                    start,
-                    end,
-                    openMarker: raw.slice(0, openEnd),
-                    closeMarker: raw.slice(closeStart),
-                    content: markMatch[2],
-                    bg: markMatch[1],
-                });
-            } else if (spanMatch) {
-                const openEnd = raw.indexOf('>') + 1;
-                const closeStart = raw.length - '</span>'.length;
-                runs.push({
-                    kind: 'styled',
-                    start,
-                    end,
-                    openMarker: raw.slice(0, openEnd),
-                    closeMarker: raw.slice(closeStart),
-                    content: spanMatch[2],
-                    color: spanMatch[1],
-                });
-            } else if (uMatch) {
-                runs.push({
-                    kind: 'styled',
-                    start,
-                    end,
-                    openMarker: '<u>',
-                    closeMarker: '</u>',
-                    content: uMatch[1],
-                    underline: true,
-                });
-            } else if (raw.startsWith('***') && raw.endsWith('***') && raw.length > 6) {
-                runs.push({
-                    kind: 'styled',
-                    start,
-                    end,
-                    openMarker: '***',
-                    closeMarker: '***',
-                    content: raw.slice(3, -3),
-                    bold: true,
-                    italic: true,
-                });
-            } else if (raw.startsWith('**') && raw.endsWith('**') && raw.length > 4) {
-                runs.push({
-                    kind: 'styled',
-                    start,
-                    end,
-                    openMarker: '**',
-                    closeMarker: '**',
-                    content: raw.slice(2, -2),
-                    bold: true,
-                });
-            } else if (raw.startsWith('*') && raw.endsWith('*') && raw.length > 2) {
-                runs.push({
-                    kind: 'styled',
-                    start,
-                    end,
-                    openMarker: '*',
-                    closeMarker: '*',
-                    content: raw.slice(1, -1),
-                    italic: true,
-                });
-            } else {
-                runs.push({ kind: 'text', start, end, text: raw });
-            }
-        }
-
-        lastIndex = end;
-    }
-
-    if (lastIndex < text.length) {
-        runs.push({ kind: 'text', start: lastIndex, end: text.length, text: text.slice(lastIndex) });
-    }
-
-    return runs;
-}
-
-function isCaretInRange(caret: CaretRange | null, start: number, end: number): boolean {
-    if (!caret) return false;
-    // Touching or inside the token reveals its Markdown markers like Obsidian Live Preview
-    return caret.end >= start && caret.start <= end;
-}
-
-const MarkerSpan: React.FC<{ visible: boolean; text: string }> = ({ visible, text }) => (
-    <span className={visible ? 'text-neutral-500' : 'hidden'}>{text}</span>
-);
-
-const InlineMarkdownImage: React.FC<{ rawPath: string; alt: string }> = ({ rawPath, alt }) => {
-    const { url, onImageError } = useResolvedMediaUrl(rawPath);
-    if (!url) return null;
-    return (
-        <img
-            src={url}
-            alt={alt || rawPath}
-            onError={onImageError}
-            className="my-2 max-h-96 rounded-lg border border-white/10 object-contain"
-        />
-    );
-};
-
-interface BlockSegment {
-    kind: 'paragraph' | 'fence';
-    start: number;
-    end: number;
-    text: string;
-    lang?: string;
-    code?: string;
-    fenceStartOffset?: number;
-    fenceEndOffset?: number;
-}
-
-function splitBodyIntoBlocks(body: string): BlockSegment[] {
-    const lines = body.split('\n');
-    const segments: BlockSegment[] = [];
-    let offset = 0;
-
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        const lineStart = offset;
-        const lineEnd = lineStart + line.length;
-        const trimmed = line.trimStart();
-
-        if (trimmed.startsWith('```')) {
-            const lang = trimmed.slice(3).trim();
-            let closeLine = -1;
-            let scanOffset = lineEnd + 1;
-            for (let j = i + 1; j < lines.length; j++) {
-                const jLine = lines[j];
-                const jEnd = scanOffset + jLine.length;
-                if (jLine.trimStart().startsWith('```')) {
-                    closeLine = j;
-                    const codeStart = lineEnd + 1;
-                    const codeEnd = scanOffset - 1;
-                    segments.push({
-                        kind: 'fence',
-                        start: lineStart,
-                        end: jEnd,
-                        text: body.slice(lineStart, jEnd),
-                        lang,
-                        code: codeEnd > codeStart ? body.slice(codeStart, codeEnd) : '',
-                        fenceStartOffset: lineStart,
-                        fenceEndOffset: jEnd,
-                    });
-                    offset = jEnd + 1;
-                    i = closeLine;
-                    break;
-                }
-                scanOffset = jEnd + 1;
-            }
-            if (closeLine !== -1) continue;
-        }
-
-        segments.push({
-            kind: 'paragraph',
-            start: lineStart,
-            end: lineEnd,
-            text: line,
-        });
-        offset = lineEnd + 1;
-    }
-
-    return segments;
-}
-
 export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
     entry,
     allEntries,
@@ -423,8 +113,8 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
     const cmViewRef = useRef<EditorView | null>(null);
     const activeEntryPathRef = useRef(entry.relativePath);
     activeEntryPathRef.current = entry.relativePath;
+    const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-    const textareaRef = useRef<HTMLTextAreaElement>(null);
     const menuRef = useRef<HTMLDivElement>(null);
     const bannerDragRef = useRef<{ startY: number; startPosY: number } | null>(null);
     const bannerReqRef = useRef(0);
@@ -448,6 +138,11 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
         () => allEntries.filter((e) => e.kind === 'file' && e.extension === '.md'),
         [allEntries]
     );
+
+    const docFilesRef = useRef(docFiles);
+    docFilesRef.current = docFiles;
+    const onOpenEntryRef = useRef(onOpenEntry);
+    onOpenEntryRef.current = onOpenEntry;
 
     const persistNow = useCallback(
         async (nextDoc: ParsedDoc) => {
@@ -576,6 +271,7 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                 } finally {
                     isSyncingDocRef.current = false;
                 }
+                requestAnimationFrame(() => view.requestMeasure());
             }
         });
 
@@ -661,20 +357,6 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
         const top = Math.max(pad, Math.min(menu.y, window.innerHeight - rect.height - pad));
         setMenuPos({ left, top });
     }, [menu]);
-
-    const syncCaretFromTextarea = useCallback(() => {
-        const ta = textareaRef.current;
-        if (!ta) return;
-        const start = ta.selectionStart ?? 0;
-        const end = ta.selectionEnd ?? start;
-        setCaret({ start, end });
-        if (editingFenceRange) {
-            const [fStart, fEnd] = editingFenceRange;
-            if (end < fStart || start > fEnd) {
-                setEditingFenceRange(null);
-            }
-        }
-    }, [editingFenceRange]);
 
     const replaceBodyRange = (
         start: number,
@@ -784,19 +466,17 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
         scheduleSave({ ...doc, bannerSrc: picked, bannerPosY: 50 });
     };
 
-    const handleOpenLinkTarget = (target: string) => {
+    const handleOpenLinkTarget = useCallback((target: string) => {
         const cleaned = decodeURIComponent(target.trim()).replace(/^\.\//, '');
         const normalized = cleaned.endsWith('.md') ? cleaned : `${cleaned}.md`;
-        const exact = docFiles.find(
+        const exact = docFilesRef.current.find(
             (f) =>
                 f.relativePath === cleaned ||
                 f.relativePath === normalized ||
                 f.name === normalized
         );
-        if (exact) onOpenEntry(exact.relativePath);
-    };
-
-    const segments = useMemo(() => splitBodyIntoBlocks(doc.body), [doc.body]);
+        if (exact) onOpenEntryRef.current(exact.relativePath);
+    }, []);
 
     if (isImageFile) {
         return (
@@ -820,6 +500,10 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
 
     return (
         <div
+            ref={scrollContainerRef}
+            onScroll={() => {
+                cmViewRef.current?.requestMeasure();
+            }}
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => handleClipboardOrDroppedImage(e)}
             className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-[#191919]"
@@ -892,7 +576,7 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
 
                         <div className="pointer-events-none absolute inset-x-0 -bottom-5 z-10">
                             <div className="mx-auto w-full max-w-4xl px-6">
-                                <div className="pointer-events-auto relative ml-10 inline-flex items-center rounded-lg border/15 bg-[#252a32]/95 px-6 py-3 shadow-lg backdrop-blur-sm focus-within:border-sky-400">
+                                <div className="pointer-events-auto relative ml-10 inline-flex items-center rounded-lg bg-[#252a32]/95 px-6 py-3 shadow-lg backdrop-blur-sm focus-within:border-sky-400">
                                     <span
                                         aria-hidden="true"
                                         className="invisible whitespace-pre text-3xl font-semibold leading-tight"

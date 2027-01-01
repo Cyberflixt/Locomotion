@@ -41,3 +41,24 @@ const api = {
     writeDocDatabase: (relativePath, data) => electron_1.ipcRenderer.invoke('docs:writeDatabase', { relativePath, data }),
 };
 electron_1.contextBridge.exposeInMainWorld('db', api);
+function sendLog(level, args) {
+    const formatted = args.map((arg) => {
+        if (arg instanceof Error)
+            return arg.stack || arg.message;
+        if (typeof arg === 'object' && arg !== null) {
+            try {
+                return JSON.stringify(arg);
+            }
+            catch {
+                return String(arg);
+            }
+        }
+        return String(arg);
+    });
+    electron_1.ipcRenderer.send('renderer-log', level, formatted.join(' '));
+}
+electron_1.contextBridge.exposeInMainWorld('debugLog', {
+    log: (...args) => sendLog('log', args),
+    warn: (...args) => sendLog('warn', args),
+    error: (...args) => sendLog('error', args),
+});

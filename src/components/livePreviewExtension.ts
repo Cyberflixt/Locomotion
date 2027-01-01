@@ -1,13 +1,16 @@
 import {
     EditorState,
+    Prec,
     RangeSetBuilder,
     StateField,
     type Extension,
+    Transaction,
 } from '@codemirror/state';
 import {
     Decoration,
     type DecorationSet,
     EditorView,
+    keymap,
     ViewPlugin,
     type ViewUpdate,
     WidgetType,
@@ -15,6 +18,8 @@ import {
 import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Highlight, themes } from 'prism-react-renderer';
+
+
 
 interface LivePreviewCallbacks {
     onOpenLink: (target: string) => void;
@@ -28,12 +33,17 @@ function selectionTouches(state: EditorState, from: number, to: number): boolean
     return false;
 }
 
+type ImageRenderMode = 'inline' | 'block-replace' | 'block-preview';
+
 class ImageWidget extends WidgetType {
+    private view: EditorView | null = null;
+    private resizeObserver: ResizeObserver | null = null;
+
     constructor(
         readonly src: string,
         readonly alt: string,
         readonly resolveMediaUrl: (rawPath: string) => Promise<string | null>,
-        readonly inline = false
+        readonly mode: ImageRenderMode = 'inline'
     ) {
         super();
     }
@@ -42,23 +52,63 @@ class ImageWidget extends WidgetType {
         return (
             this.src === other.src &&
             this.alt === other.alt &&
-            this.inline === other.inline
+            this.mode === other.mode
         );
     }
 
-    toDOM() {
-        const wrap = document.createElement(this.inline ? 'span' : 'div');
-        wrap.className = this.inline ? 'cm-lp-image-inline-wrap' : 'cm-lp-image-wrap';
+    get estimatedHeight(): number {
+        return -1;
+    }
+
+    toDOM(view?: EditorView) {
+        if (view) this.view = view;
+
+        const isInline = this.mode === 'inline';
+        const wrap = document.createElement(isInline ? 'span' : 'div');
+        wrap.className = isInline ? 'cm-lp-image-inline-wrap' : 'cm-lp-image-wrap';
+
         const img = document.createElement('img');
         img.alt = this.alt || this.src;
-        img.className = this.inline ? 'cm-lp-image-inline' : 'cm-lp-image';
+        img.className = isInline ? 'cm-lp-image-inline' : 'cm-lp-image';
+
+        let measureId = 0;
+        const scheduleMeasure = () => {
+            const id = ++measureId;
+            requestAnimationFrame(() => {
+                requestAnimationFrame(() => {
+                    if (id !== measureId || !img.isConnected || !this.view?.dom.isConnected) return;
+                    this.view.requestMeasure();
+                });
+            });
+        };
+
+        if (!isInline && typeof ResizeObserver !== 'undefined') {
+            this.resizeObserver = new ResizeObserver(() => {
+                scheduleMeasure();
+            });
+            this.resizeObserver.observe(wrap);
+        }
+
+        img.addEventListener('load', scheduleMeasure);
         wrap.appendChild(img);
 
         this.resolveMediaUrl(this.src).then((url) => {
-            if (url) img.src = url;
+            if (!url || !img.isConnected) return;
+            img.src = url;
+            if (typeof img.decode === 'function') {
+                img.decode().then(scheduleMeasure, scheduleMeasure);
+            } else if (img.complete) {
+                scheduleMeasure();
+            }
         });
 
         return wrap;
+    }
+
+    destroy() {
+        this.resizeObserver?.disconnect();
+        this.resizeObserver = null;
+        this.view = null;
     }
 
     ignoreEvent() {
@@ -105,6 +155,64 @@ function normalizeFenceLang(raw: string): string {
     return LANG_ALIASES[cleaned] ?? cleaned;
 }
 
+function collectBlockRanges(state: EditorState): Array<{ from: number; to: number }> {
+    const ranges: Array<{ from: number; to: number }> = [];
+    const doc = state.doc;
+    let i = 1;
+
+    while (i <= doc.lines) {
+        const line = doc.line(i);
+        const trimmed = line.text.trimStart();
+
+        if (trimmed.startsWith('```')) {
+            for (let j = i + 1; j <= doc.lines; j++) {
+                if (doc.line(j).text.trimStart().startsWith('```')) {
+                    ranges.push({ from: line.from, to: doc.line(j).to });
+                    i = j + 1;
+                    break;
+                }
+            }
+            if (ranges.length && ranges[ranges.length - 1].from === line.from) continue;
+        }
+
+        i += 1;
+    }
+
+    return ranges;
+}
+
+function collectImageRanges(state: EditorState): Array<{ from: number; to: number }> {
+    const ranges: Array<{ from: number; to: number }> = [];
+    const doc = state.doc;
+
+    for (let i = 1; i <= doc.lines; i++) {
+        const line = doc.line(i);
+        if (/^!\[([^\]]*)\]\(([^)]+)\)$/.test(line.text.trim())) {
+            ranges.push({ from: line.from, to: line.to });
+        }
+    }
+
+    return ranges;
+}
+
+function selectionBlockStateChanged(
+    oldState: EditorState,
+    newState: EditorState
+): boolean {
+    const ranges = [
+        ...collectBlockRanges(newState),
+        ...collectImageRanges(newState),
+    ];
+    for (const r of ranges) {
+        if (
+            selectionTouches(oldState, r.from, r.to) !==
+            selectionTouches(newState, r.from, r.to)
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
 
 class CodeBlockWidget extends WidgetType {
     private root: Root | null = null;
@@ -251,16 +359,27 @@ function buildBlockDecorations(
                 continue;
             }
         }
-
+        
         // Standalone image line: ![alt](src)
         const imgMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(line.text.trim());
         if (imgMatch && !selectionTouches(state, line.from, line.to)) {
             builder.add(
                 line.from,
+                line.from,
+                Decoration.line({ class: 'cm-lp-image-source-collapsed' })
+            );
+            builder.add(
                 line.to,
-                Decoration.replace({
-                    widget: new ImageWidget(imgMatch[2].trim(), imgMatch[1], callbacks.resolveMediaUrl),
+                line.to,
+                Decoration.widget({
+                    widget: new ImageWidget(
+                        imgMatch[2].trim(),
+                        imgMatch[1],
+                        callbacks.resolveMediaUrl,
+                        'block-preview'
+                    ),
                     block: true,
+                    side: 1,
                 })
             );
         }
@@ -330,7 +449,7 @@ function buildInlineDecorations(
                                     imgMatch[2].trim(),
                                     imgMatch[1],
                                     callbacks.resolveMediaUrl,
-                                    true
+                                    'inline'
                                 ),
                             }),
                         });
@@ -494,9 +613,9 @@ const livePreviewTheme = EditorView.theme(
         '.cm-selectionBackground': {
             backgroundColor: 'rgba(56, 189, 248, 0.25) !important',
         },
-        '.cm-lp-h1': { fontSize: '1.65rem', fontWeight: '700', color: '#fff', lineHeight: '1.35' },
-        '.cm-lp-h2': { fontSize: '1.35rem', fontWeight: '600', color: '#fff', lineHeight: '1.4' },
-        '.cm-lp-h3': { fontSize: '1.15rem', fontWeight: '600', color: '#fff', lineHeight: '1.45' },
+        //'.cm-lp-h1': { fontSize: '1.65rem', fontWeight: '700', color: '#fff', lineHeight: '2.25rem' },
+        //'.cm-lp-h2': { fontSize: '1.35rem', fontWeight: '600', color: '#fff', lineHeight: '1.9rem' },
+        //'.cm-lp-h3': { fontSize: '1.15rem', fontWeight: '600', color: '#fff', lineHeight: '1.65rem' },
         '.cm-lp-bold': { fontWeight: '700', color: '#fff' },
         '.cm-lp-italic': { fontStyle: 'italic' },
         '.cm-lp-underline': { textDecoration: 'underline' },
@@ -510,17 +629,7 @@ const livePreviewTheme = EditorView.theme(
             textDecorationColor: 'rgba(56, 189, 248, 0.6)',
             cursor: 'pointer',
         },
-        '.cm-lp-image-wrap': {
-            margin: '0.5rem 0',
-        },
-        '.cm-lp-image': {
-            maxHeight: '24rem',
-            maxWidth: '100%',
-            borderRadius: '0.5rem',
-            border: '1px solid rgba(255,255,255,0.1)',
-            objectFit: 'contain',
-        },
-        '.cm-lp-image-inline-wrap': {
+       '.cm-lp-image-inline-wrap': {
             display: 'inline-block',
             verticalAlign: 'middle',
             margin: '0 0.25rem',
@@ -532,6 +641,29 @@ const livePreviewTheme = EditorView.theme(
             border: '1px solid rgba(255,255,255,0.1)',
             objectFit: 'contain',
             verticalAlign: 'middle',
+        },
+        '.cm-lp-image-source-collapsed': {
+            fontSize: '0',
+            lineHeight: '0',
+            height: '0',
+            padding: '0 !important',
+            margin: '0 !important',
+            overflow: 'hidden',
+        },
+        '.cm-lp-image-wrap': {
+            display: 'block',
+            margin: '0',
+            overflow: 'hidden',
+        },
+        '.cm-lp-image': {
+            display: 'block',
+            width: 'auto',
+            height: 'auto',
+            maxWidth: '100%',
+            maxHeight: '24rem',
+            borderRadius: '0.5rem',
+            border: '1px solid rgba(255,255,255,0.1)',
+            objectFit: 'contain',
         },
         '.cm-lp-codeblock': {
             margin: '0.6rem 0',
@@ -586,23 +718,175 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
             return buildBlockDecorations(state, callbacks);
         },
         update(decos, tr) {
-            if (tr.docChanged || tr.selection) {
+            if (tr.docChanged || (tr.selection && selectionBlockStateChanged(tr.startState, tr.state))) {
                 return buildBlockDecorations(tr.state, callbacks);
             }
-            return decos;
+            return decos.map(tr.changes);
         },
         provide: (f) => EditorView.decorations.from(f),
+    });
+    /*
+    const stepAcrossBlockWidgets = (view: EditorView, dir: -1 | 1): boolean => {
+        const { state } = view;
+        const head = state.selection.main.head;
+        const line = state.doc.lineAt(head);
+        const ranges = collectBlockRanges(state);
+
+        const nextLineNo = line.number + dir;
+        if (nextLineNo < 1 || nextLineNo > state.doc.lines) return false;
+        const nextLine = state.doc.line(nextLineNo);
+
+        const blockRange = ranges.find(
+            (r) =>
+                nextLine.from >= r.from &&
+                nextLine.to <= r.to &&
+                !selectionTouches(state, r.from, r.to)
+        );
+        if (!blockRange) return false;
+
+        const blockStartLine = state.doc.lineAt(blockRange.from).number;
+        const blockEndLine = state.doc.lineAt(blockRange.to).number;
+        if (dir === 1 && line.number !== blockStartLine - 1) return false;
+        if (dir === -1 && line.number !== blockEndLine + 1) return false;
+
+        const targetLineNo = dir === 1 ? blockEndLine + 1 : blockStartLine - 1;
+        if (targetLineNo < 1 || targetLineNo > state.doc.lines) return false;
+
+        const targetLine = state.doc.line(targetLineNo);
+        const colOffset = Math.min(head - line.from, targetLine.length);
+
+        view.dispatch({
+            selection: { anchor: targetLine.from + colOffset },
+            scrollIntoView: true,
+        });
+        return true;
+    };
+    */
+
+    /*
+    const blockNavKeymap = Prec.high(
+        keymap.of([
+            { key: 'ArrowDown', run: (view) => stepAcrossBlockWidgets(view, 1) },
+            { key: 'ArrowUp', run: (view) => stepAcrossBlockWidgets(view, -1) },
+        ])
+    );
+    */
+
+    const debugMove = EditorView.updateListener.of((update) => {
+        if (!update.selectionSet || update.docChanged) return;
+        const prev = update.startState.selection.main.head;
+        const next = update.state.selection.main.head;
+        if (prev === 219 || Math.abs(next - prev) > 80) {
+            const events = update.transactions.map((tr) => tr.annotation(Transaction.userEvent));
+            const prevCoords = update.view.coordsAtPos(prev);
+            const nextCoords = update.view.coordsAtPos(next);
+            (window as unknown as { debugLog?: { log: (...a: unknown[]) => void } })
+                .debugLog?.log('BIG_JUMP', { prev, next, events, prevCoords, nextCoords });
+        }
+    });
+
+    let guardingSelection = false;
+
+    const selectionGuard = EditorView.updateListener.of((update) => {
+        if (guardingSelection || update.docChanged || !update.selectionSet) return;
+
+        const isPointerMove = update.transactions.some((tr) =>
+            tr.isUserEvent('select.pointer')
+        );
+        if (isPointerMove) return;
+
+        const isKeyboardOrMove = update.transactions.some((tr) => {
+            const ev = tr.annotation(Transaction.userEvent);
+            return (
+                ev === 'select.byKeyboard' ||
+                ev === 'select.move' ||
+                ev === 'select'
+            );
+        });
+        if (!isKeyboardOrMove) return;
+
+        const { state, startState } = update;
+        const main = state.selection.main;
+        const prevMain = startState.selection.main;
+        if (!main.empty || !prevMain.empty) return;
+
+        const head = main.head;
+        const prevHead = Math.min(prevMain.head, state.doc.length);
+        const line = state.doc.lineAt(head);
+        const prevLine = state.doc.lineAt(prevHead);
+
+        const imageRanges = collectImageRanges(state);
+
+        // Do not hijack when the user is already on/touching an image line to edit it.
+        if (imageRanges.some((r) => selectionTouches(state, r.from, r.to))) {
+            return;
+        }
+
+        let target: number | null = null;
+
+        // 1. Rescue upward moveVertically teleports that skip past an image line
+        if (prevLine.number - line.number > 1) {
+            const spanFrom = Math.min(prevLine.from, line.from);
+            const spanTo = Math.max(prevLine.to, line.to);
+            const crossedImage = imageRanges.some(
+                (r) => r.to >= spanFrom && r.from <= spanTo
+            );
+
+            if (crossedImage) {
+                let rescueLineNo = Math.max(1, prevLine.number - 1);
+                while (rescueLineNo > 1) {
+                    const candidate = state.doc.line(rescueLineNo);
+                    const isImgLine = imageRanges.some(
+                        (r) => candidate.from >= r.from && candidate.to <= r.to
+                    );
+                    if (!isImgLine) break;
+                    rescueLineNo -= 1;
+                }
+                const rescueLine = state.doc.line(rescueLineNo);
+                const prevColOffset = Math.max(0, prevHead - prevLine.from);
+                target = rescueLine.from + Math.min(prevColOffset, rescueLine.length);
+            }
+        }
+
+        // 2. Clamp if a move lands inside a collapsed block range
+        if (target === null) {
+            const dir: -1 | 1 = head < prevHead ? -1 : 1;
+            const ranges = collectBlockRanges(state);
+            const hit = ranges.find((r) => head >= r.from && head <= r.to);
+            if (hit) {
+                target =
+                    dir < 0
+                        ? Math.max(0, hit.from - 1)
+                        : Math.min(state.doc.length, hit.to);
+            }
+        }
+
+        if (target === null || target === head) return;
+
+        guardingSelection = true;
+        const nextAnchor = target;
+        queueMicrotask(() => {
+            try {
+                if (!update.view.dom.isConnected) return;
+                update.view.dispatch({
+                    selection: { anchor: nextAnchor },
+                    scrollIntoView: false,
+                });
+            } finally {
+                guardingSelection = false;
+            }
+        });
     });
 
     const inlinePlugin = ViewPlugin.fromClass(
         class {
             decorations: DecorationSet;
             constructor(view: EditorView) {
-                this.decorations = buildInlineDecorations(view, callbacks); // Expected 1 arguments, but got 2.
+                this.decorations = buildInlineDecorations(view, callbacks);
             }
             update(update: ViewUpdate) {
                 if (update.docChanged || update.selectionSet || update.viewportChanged) {
-                    this.decorations = buildInlineDecorations(update.view, callbacks); // Expected 1 arguments, but got 2.
+                    this.decorations = buildInlineDecorations(update.view, callbacks);
                 }
             }
         },
@@ -610,7 +894,7 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
     );
 
     const linkClickHandler = EditorView.domEventHandlers({
-        mousedown(event) {
+        mousedown(event, view) {
             const target = event.target as HTMLElement | null;
             const linkEl = target?.closest?.('[data-link-target]') as HTMLElement | null;
             if (linkEl && (event.metaKey || event.ctrlKey || event.button === 0)) {
@@ -621,9 +905,104 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
                     return true;
                 }
             }
+
+            if (event.button === 0) {
+                const hitPos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+                const hitCoords = hitPos !== null ? view.coordsAtPos(hitPos) : null;
+                (window as unknown as { debugLog?: { log: (...a: unknown[]) => void } })
+                    .debugLog?.log('CLICK_HIT', {
+                        clientY: event.clientY,
+                        hitPos,
+                        hitTop: hitCoords?.top ?? null,
+                        deltaY: hitCoords ? event.clientY - hitCoords.top : null,
+                    });
+            }
             return false;
         },
     });
 
-    return [blockField, inlinePlugin, livePreviewTheme, linkClickHandler];
+    const enterImageOnArrowKey = Prec.high(
+        keymap.of([
+            {
+                key: 'ArrowDown',
+                run(view) {
+                    const { state } = view;
+                    const main = state.selection.main;
+                    if (!main.empty) return false;
+
+                    const line = state.doc.lineAt(main.head);
+                    if (line.number >= state.doc.lines) return false;
+
+                    const nextLine = state.doc.line(line.number + 1);
+                    const targetImage = collectImageRanges(state).find(
+                        (r) => r.from >= nextLine.from && r.to <= nextLine.to
+                    );
+                    if (!targetImage) return false;
+
+                    const curCoords = view.coordsAtPos(main.head);
+                    const lineEndCoords = view.coordsAtPos(line.to);
+                    if (
+                        curCoords &&
+                        lineEndCoords &&
+                        Math.abs(curCoords.top - lineEndCoords.top) > 4
+                    ) {
+                        return false;
+                    }
+
+                    view.dispatch({
+                        selection: { anchor: targetImage.from },
+                        scrollIntoView: true,
+                        userEvent: 'select.byKeyboard',
+                    });
+                    view.focus();
+                    return true;
+                },
+            },
+            {
+                key: 'ArrowUp',
+                run(view) {
+                    const { state } = view;
+                    const main = state.selection.main;
+                    if (!main.empty) return false;
+
+                    const line = state.doc.lineAt(main.head);
+                    if (line.number <= 1) return false;
+
+                    const prevLine = state.doc.line(line.number - 1);
+                    const targetImage = collectImageRanges(state).find(
+                        (r) => r.from >= prevLine.from && r.to <= prevLine.to
+                    );
+                    if (!targetImage) return false;
+
+                    const curCoords = view.coordsAtPos(main.head);
+                    const lineStartCoords = view.coordsAtPos(line.from);
+                    if (
+                        curCoords &&
+                        lineStartCoords &&
+                        Math.abs(curCoords.top - lineStartCoords.top) > 4
+                    ) {
+                        return false;
+                    }
+
+                    view.dispatch({
+                        selection: { anchor: targetImage.to },
+                        scrollIntoView: true,
+                        userEvent: 'select.byKeyboard',
+                    });
+                    view.focus();
+                    return true;
+                },
+            },
+        ])
+    );
+
+    return [
+        blockField,
+        inlinePlugin,
+        livePreviewTheme,
+        linkClickHandler,
+        selectionGuard,
+        debugMove,
+        enterImageOnArrowKey,
+    ];
 }
