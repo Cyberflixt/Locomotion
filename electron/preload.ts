@@ -58,3 +58,26 @@ const api: DbApi = {
 };
 
 contextBridge.exposeInMainWorld('db', api);
+
+type LogLevel = 'log' | 'warn' | 'error';
+
+function sendLog(level: LogLevel, args: unknown[]) {
+    const formatted = args.map((arg) => {
+        if (arg instanceof Error) return arg.stack || arg.message;
+        if (typeof arg === 'object' && arg !== null) {
+            try {
+                return JSON.stringify(arg);
+            } catch {
+                return String(arg);
+            }
+        }
+        return String(arg);
+    });
+    ipcRenderer.send('renderer-log', level, formatted.join(' '));
+}
+
+contextBridge.exposeInMainWorld('debugLog', {
+    log: (...args: unknown[]) => sendLog('log', args),
+    warn: (...args: unknown[]) => sendLog('warn', args),
+    error: (...args: unknown[]) => sendLog('error', args),
+});

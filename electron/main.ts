@@ -9,6 +9,8 @@ import { pathToFileURL } from 'url';
 const DB_EXT = '.db.json';
 const COMPOUND_EXTS = ['.db.json'];
 
+const logFilePath = path.join(app.getPath('userData'), 'renderer-debug.log');
+
 function splitEntryName(fileName: string, isFolder: boolean): { base: string; ext: string } {
   if (isFolder) return { base: fileName, ext: '' };
   const lower = fileName.toLowerCase();
@@ -1024,6 +1026,17 @@ function registerIpc() {
       fs.writeFileSync(target, JSON.stringify(data, null, 2), 'utf-8');
     }
   );
+
+  // Debug
+  ipcMain.on('renderer-log', (_event, level: 'log' | 'warn' | 'error', message: string) => {
+    const line = `[${new Date().toISOString()}] [${level.toUpperCase()}] ${message}\n`;
+    if (level === 'error') {
+        process.stderr.write(line);
+    } else {
+        process.stdout.write(line);
+    }
+    fs.appendFile(logFilePath, line, () => {});
+  });
 }
 
 function createWindow() {
@@ -1039,6 +1052,12 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+
+  // Debug
+  win.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+    const out = `[webContents:${level}] ${message} (${sourceId}:${line})\n`;
+    process.stdout.write(out);
   });
 
   if (process.env.VITE_DEV_SERVER_URL) {

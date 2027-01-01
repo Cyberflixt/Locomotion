@@ -11,6 +11,7 @@ const path_1 = __importDefault(require("path"));
 const url_1 = require("url");
 const DB_EXT = '.db.json';
 const COMPOUND_EXTS = ['.db.json'];
+const logFilePath = path_1.default.join(electron_1.app.getPath('userData'), 'renderer-debug.log');
 function splitEntryName(fileName, isFolder) {
     if (isFolder)
         return { base: fileName, ext: '' };
@@ -807,6 +808,17 @@ function registerIpc() {
         const target = resolveInsideProject(relativePath);
         fs_1.default.writeFileSync(target, JSON.stringify(data, null, 2), 'utf-8');
     });
+    // Debug
+    electron_1.ipcMain.on('renderer-log', (_event, level, message) => {
+        const line = `[${new Date().toISOString()}] [${level.toUpperCase()}] ${message}\n`;
+        if (level === 'error') {
+            process.stderr.write(line);
+        }
+        else {
+            process.stdout.write(line);
+        }
+        fs_1.default.appendFile(logFilePath, line, () => { });
+    });
 }
 function createWindow() {
     electron_1.Menu.setApplicationMenu(null);
@@ -820,6 +832,11 @@ function createWindow() {
             contextIsolation: true,
             nodeIntegration: false,
         },
+    });
+    // Debug
+    win.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+        const out = `[webContents:${level}] ${message} (${sourceId}:${line})\n`;
+        process.stdout.write(out);
     });
     if (process.env.VITE_DEV_SERVER_URL) {
         win.loadURL(process.env.VITE_DEV_SERVER_URL);
