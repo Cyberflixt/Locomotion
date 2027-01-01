@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Highlight, themes } from 'prism-react-renderer';
 import {
     Bold,
     ClipboardPaste,
@@ -34,6 +35,45 @@ interface ParsedDoc {
     bannerSrc: string | null;
     bannerPosY: number;
     lines: string[];
+}
+
+const LANG_ALIASES: Record<string, string> = {
+    c: 'c',
+    'c#': 'csharp',
+    cs: 'csharp',
+    csharp: 'csharp',
+    'c++': 'cpp',
+    cpp: 'cpp',
+    js: 'javascript',
+    javascript: 'javascript',
+    ts: 'typescript',
+    typescript: 'typescript',
+    tsx: 'tsx',
+    jsx: 'jsx',
+    py: 'python',
+    python: 'python',
+    rust: 'rust',
+    rs: 'rust',
+    go: 'go',
+    java: 'java',
+    json: 'json',
+    html: 'markup',
+    xml: 'markup',
+    css: 'css',
+    sql: 'sql',
+    sh: 'bash',
+    shell: 'bash',
+    bash: 'bash',
+    yaml: 'yaml',
+    yml: 'yaml',
+    md: 'markdown',
+    markdown: 'markdown',
+};
+
+function normalizeFenceLang(raw: string): string {
+    const cleaned = raw.trim().toLowerCase();
+    if (!cleaned) return 'text';
+    return LANG_ALIASES[cleaned] ?? cleaned;
 }
 
 const BANNER_RE = /^!\[banner\]\((.+)\)(?:\s*<!--\s*posY:(\d{1,3})\s*-->)?$/i;
@@ -223,6 +263,68 @@ function renderInlineMarkdown(
         return <React.Fragment key={idx}>{part}</React.Fragment>;
     });
 }
+
+const DiscordCodeBlock: React.FC<{
+    lang: string;
+    code: string;
+    onEdit: () => void;
+}> = ({ lang, code, onEdit }) => {
+    const [copied, setCopied] = useState(false);
+    const language = normalizeFenceLang(lang);
+
+    const handleCopy = async (e: React.MouseEvent) => {
+        e.stopPropagation();
+        try {
+            await navigator.clipboard.writeText(code);
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1400);
+        } catch {
+            // Ignore clipboard errors in restricted contexts
+        }
+    };
+
+    return (
+        <div
+            onClick={onEdit}
+            title="Click to edit code block"
+            className="group relative my-3 cursor-text overflow-hidden rounded-lg border border-white/10 bg-[#111215] shadow-sm"
+        >
+            <div className="flex items-center justify-between border-b border-white/[0.07] bg-[#17181c] px-3 py-1 text-[11px] text-neutral-400">
+                <span className="font-mono lowercase tracking-wide text-neutral-300">
+                    {lang.trim() || 'code'}
+                </span>
+                <button
+                    type="button"
+                    onClick={handleCopy}
+                    className="rounded px-1.5 py-0.5 text-[11px] text-neutral-300 opacity-80 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
+                >
+                    {copied ? 'Copied' : 'Copy'}
+                </button>
+            </div>
+
+            <Highlight code={code} language={language} theme={themes.vsDark}>
+                {({ className, style, tokens, getLineProps, getTokenProps }) => (
+                    <pre
+                        className={`${className} overflow-x-auto px-3.5 py-2.5 font-mono text-[13px] leading-relaxed`}
+                        style={{ ...style, backgroundColor: 'transparent', margin: 0 }}
+                    >
+                        {tokens.map((line, i) => (
+                            <div key={i} {...getLineProps({ line })}>
+                                {line.length === 0 ? (
+                                    <span>&nbsp;</span>
+                                ) : (
+                                    line.map((token, key) => (
+                                        <span key={key} {...getTokenProps({ token })} />
+                                    ))
+                                )}
+                            </div>
+                        ))}
+                    </pre>
+                )}
+            </Highlight>
+        </div>
+    );
+};
 
 export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
     entry,
@@ -656,113 +758,186 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                     }
                 }}
             >
-                {doc.lines.map((line, i) => {
-                    const isEditing = activeLineIndex === i;
+                {(() => {
+                    type RenderSegment =
+                        | { kind: 'line'; lineIndex: number; text: string }
+                        | {
+                            kind: 'code-fence';
+                            startLine: number;
+                            endLine: number;
+                            lang: string;
+                            code: string;
+                        };
 
-                    if (isEditing) {
-                        return (
-                            <input
-                                key={i}
-                                ref={activeInputRef}
-                                value={line}
-                                onChange={(e) => updateLine(i, e.target.value)}
-                                onPaste={(e) => handleClipboardOrDroppedImage(e, i)}
-                                onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                        e.preventDefault();
-                                        const pos = e.currentTarget.selectionStart ?? line.length;
-                                        const before = line.slice(0, pos);
-                                        const after = line.slice(pos);
-                                        const nextLines = [...doc.lines];
-                                        nextLines.splice(i, 1, before, after);
-                                        scheduleSave({ ...doc, lines: nextLines });
-                                        setActiveLineIndex(i + 1);
-                                    } else if (e.key === 'Backspace' && line === '' && doc.lines.length > 1) {
-                                        e.preventDefault();
-                                        const nextLines = doc.lines.filter((_, idx) => idx !== i);
-                                        scheduleSave({ ...doc, lines: nextLines });
-                                        setActiveLineIndex(Math.max(0, i - 1));
-                                    } else if (e.key === 'ArrowUp' && i > 0) {
-                                        e.preventDefault();
-                                        setActiveLineIndex(i - 1);
-                                    } else if (e.key === 'ArrowDown' && i < doc.lines.length - 1) {
-                                        e.preventDefault();
-                                        setActiveLineIndex(i + 1);
-                                    }
-                                }}
-                                onContextMenu={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    const start = e.currentTarget.selectionStart ?? 0;
-                                    const end = e.currentTarget.selectionEnd ?? 0;
-                                    setMenu({
-                                        x: e.clientX,
-                                        y: e.clientY,
-                                        kind: 'line',
-                                        lineIndex: i,
-                                        hasSelection: end > start,
-                                        selStart: start,
-                                        selEnd: end,
-                                    });
-                                }}
-                                placeholder="Type markdown…"
-                                className="w-full rounded bg-white/[0.04] px-1.5 py-0.5 font-mono text-sm leading-relaxed text-neutral-100 outline-none ring-1 ring-white/10"
-                            />
-                        );
+                    const segments: RenderSegment[] = [];
+                    for (let i = 0; i < doc.lines.length; i++) {
+                        const trimmed = doc.lines[i].trimStart();
+                        if (trimmed.startsWith('```')) {
+                            const lang = trimmed.slice(3).trim();
+                            let closeIdx = -1;
+                            for (let j = i + 1; j < doc.lines.length; j++) {
+                                if (doc.lines[j].trimStart().startsWith('```')) {
+                                    closeIdx = j;
+                                    break;
+                                }
+                            }
+                            if (closeIdx !== -1) {
+                                segments.push({
+                                    kind: 'code-fence',
+                                    startLine: i,
+                                    endLine: closeIdx,
+                                    lang,
+                                    code: doc.lines.slice(i + 1, closeIdx).join('\n'),
+                                });
+                                i = closeIdx;
+                                continue;
+                            }
+                        }
+                        segments.push({ kind: 'line', lineIndex: i, text: doc.lines[i] });
                     }
 
-                    const h3 = /^###\s+(.*)$/.exec(line);
-                    const h2 = /^##\s+(.*)$/.exec(line);
-                    const h1 = /^#\s+(.*)$/.exec(line);
-                    const img = /^!\[[^\]]*\]\((.+)\)$/.exec(line.trim());
-
-                    return (
-                        <div
+                    const renderRawLine = (line: string, i: number) => (
+                        <input
                             key={i}
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                setActiveLineIndex(i);
+                            ref={activeLineIndex === i ? activeInputRef : undefined}
+                            value={line}
+                            onChange={(e) => updateLine(i, e.target.value)}
+                            onPaste={(e) => handleClipboardOrDroppedImage(e, i)}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    const pos = e.currentTarget.selectionStart ?? line.length;
+                                    const before = line.slice(0, pos);
+                                    const after = line.slice(pos);
+                                    const nextLines = [...doc.lines];
+                                    nextLines.splice(i, 1, before, after);
+                                    scheduleSave({ ...doc, lines: nextLines });
+                                    setActiveLineIndex(i + 1);
+                                } else if (e.key === 'Backspace' && line === '' && doc.lines.length > 1) {
+                                    e.preventDefault();
+                                    const nextLines = doc.lines.filter((_, idx) => idx !== i);
+                                    scheduleSave({ ...doc, lines: nextLines });
+                                    setActiveLineIndex(Math.max(0, i - 1));
+                                } else if (e.key === 'ArrowUp' && i > 0) {
+                                    e.preventDefault();
+                                    setActiveLineIndex(i - 1);
+                                } else if (e.key === 'ArrowDown' && i < doc.lines.length - 1) {
+                                    e.preventDefault();
+                                    setActiveLineIndex(i + 1);
+                                }
                             }}
                             onContextMenu={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                setActiveLineIndex(i);
+                                const start = e.currentTarget.selectionStart ?? 0;
+                                const end = e.currentTarget.selectionEnd ?? 0;
                                 setMenu({
                                     x: e.clientX,
                                     y: e.clientY,
                                     kind: 'line',
                                     lineIndex: i,
-                                    hasSelection: false,
-                                    selStart: 0,
-                                    selEnd: 0,
+                                    hasSelection: end > start,
+                                    selStart: start,
+                                    selEnd: end,
                                 });
                             }}
-                            className="min-h-[1.6rem] cursor-text rounded px-1.5 py-0.5 hover:bg-white/[0.02]"
-                        >
-                            {img ? (
-                                <InlineMarkdownImage rawPath={img[1]} />
-                            ) : h1 ? (
-                                <h1 className="text-2xl font-bold text-white">
-                                    {renderInlineMarkdown(h1[1], handleOpenLinkTarget)}
-                                </h1>
-                            ) : h2 ? (
-                                <h2 className="text-xl font-semibold text-white">
-                                    {renderInlineMarkdown(h2[1], handleOpenLinkTarget)}
-                                </h2>
-                            ) : h3 ? (
-                                <h3 className="text-lg font-semibold text-white">
-                                    {renderInlineMarkdown(h3[1], handleOpenLinkTarget)}
-                                </h3>
-                            ) : line === '' ? (
-                                <span className="text-sm text-transparent">.</span>
-                            ) : (
-                                <p className="text-sm leading-relaxed text-neutral-200">
-                                    {renderInlineMarkdown(line, handleOpenLinkTarget)}
-                                </p>
-                            )}
-                        </div>
+                            placeholder="…"
+                            className="w-full rounded bg-white/[0.04] px-1.5 py-0.5 font-mono text-sm leading-relaxed text-neutral-100 outline-none ring-1 ring-white/10"
+                        />
                     );
-                })}
+
+                    return segments.map((seg) => {
+                        if (seg.kind === 'code-fence') {
+                            const isEditingFence =
+                                activeLineIndex !== null &&
+                                activeLineIndex >= seg.startLine &&
+                                activeLineIndex <= seg.endLine;
+
+                            if (!isEditingFence) {
+                                return (
+                                    <DiscordCodeBlock
+                                        key={`fence-${seg.startLine}`}
+                                        lang={seg.lang}
+                                        code={seg.code}
+                                        onEdit={() => setActiveLineIndex(seg.startLine + 1)}
+                                    />
+                                );
+                            }
+
+                            return (
+                                <div
+                                    key={`fence-edit-${seg.startLine}`}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="my-2 flex flex-col gap-1 rounded-lg border border-sky-500/30 bg-[#121316] p-2"
+                                >
+                                    {Array.from({ length: seg.endLine - seg.startLine + 1 }, (_, offset) => {
+                                        const lineIdx = seg.startLine + offset;
+                                        return renderRawLine(doc.lines[lineIdx] ?? '', lineIdx);
+                                    })}
+                                </div>
+                            );
+                        }
+
+                        const i = seg.lineIndex;
+                        const line = seg.text;
+
+                        if (activeLineIndex === i) {
+                            return renderRawLine(line, i);
+                        }
+
+                        const h3 = /^###\s+(.*)$/.exec(line);
+                        const h2 = /^##\s+(.*)$/.exec(line);
+                        const h1 = /^#\s+(.*)$/.exec(line);
+                        const img = /^!\[[^\]]*\]\((.+)\)$/.exec(line.trim());
+
+                        return (
+                            <div
+                                key={i}
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    setActiveLineIndex(i);
+                                }}
+                                onContextMenu={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setActiveLineIndex(i);
+                                    setMenu({
+                                        x: e.clientX,
+                                        y: e.clientY,
+                                        kind: 'line',
+                                        lineIndex: i,
+                                        hasSelection: false,
+                                        selStart: 0,
+                                        selEnd: 0,
+                                    });
+                                }}
+                                className="min-h-[1.6rem] cursor-text rounded px-1.5 py-0.5 hover:bg-white/[0.02]"
+                            >
+                                {img ? (
+                                    <InlineMarkdownImage rawPath={img[1]} />
+                                ) : h1 ? (
+                                    <h1 className="text-2xl font-bold text-white">
+                                        {renderInlineMarkdown(h1[1], handleOpenLinkTarget)}
+                                    </h1>
+                                ) : h2 ? (
+                                    <h2 className="text-xl font-semibold text-white">
+                                        {renderInlineMarkdown(h2[1], handleOpenLinkTarget)}
+                                    </h2>
+                                ) : h3 ? (
+                                    <h3 className="text-lg font-semibold text-white">
+                                        {renderInlineMarkdown(h3[1], handleOpenLinkTarget)}
+                                    </h3>
+                                ) : line === '' ? (
+                                    <span className="text-sm text-transparent">.</span>
+                                ) : (
+                                    <p className="text-sm leading-relaxed text-neutral-200">
+                                        {renderInlineMarkdown(line, handleOpenLinkTarget)}
+                                    </p>
+                                )}
+                            </div>
+                        );
+                    });
+                })()}
             </div>
 
             {/* Context menu */}
