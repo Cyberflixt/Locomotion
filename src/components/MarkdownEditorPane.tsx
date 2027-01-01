@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { EditorState } from '@codemirror/state';
+import { EditorView, keymap } from '@codemirror/view';
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { createLivePreviewExtension } from './livePreviewExtension';
 import { createPortal } from 'react-dom';
-import { Highlight, themes } from 'prism-react-renderer';
 import {
     Bold,
     ClipboardPaste,
@@ -34,46 +37,12 @@ interface ParsedDoc {
     title: string;
     bannerSrc: string | null;
     bannerPosY: number;
-    lines: string[];
+    body: string;
 }
 
-const LANG_ALIASES: Record<string, string> = {
-    c: 'c',
-    'c#': 'csharp',
-    cs: 'csharp',
-    csharp: 'csharp',
-    'c++': 'cpp',
-    cpp: 'cpp',
-    js: 'javascript',
-    javascript: 'javascript',
-    ts: 'typescript',
-    typescript: 'typescript',
-    tsx: 'tsx',
-    jsx: 'jsx',
-    py: 'python',
-    python: 'python',
-    rust: 'rust',
-    rs: 'rust',
-    go: 'go',
-    java: 'java',
-    json: 'json',
-    html: 'markup',
-    xml: 'markup',
-    css: 'css',
-    sql: 'sql',
-    sh: 'bash',
-    shell: 'bash',
-    bash: 'bash',
-    yaml: 'yaml',
-    yml: 'yaml',
-    md: 'markdown',
-    markdown: 'markdown',
-};
-
-function normalizeFenceLang(raw: string): string {
-    const cleaned = raw.trim().toLowerCase();
-    if (!cleaned) return 'text';
-    return LANG_ALIASES[cleaned] ?? cleaned;
+interface CaretRange {
+    start: number;
+    end: number;
 }
 
 const BANNER_RE = /^!\[banner\]\((.+)\)(?:\s*<!--\s*posY:(\d{1,3})\s*-->)?$/i;
@@ -95,19 +64,15 @@ function parseMarkdownDoc(raw: string, fallbackTitle: string): ParsedDoc {
         rest = all.slice(1);
     }
 
-    // Drop leading blank separator line(s) after header
     while (rest.length > 0 && rest[0] === '') rest.shift();
-    if (rest.length === 0) rest = [''];
-
-    return { title: firstLine, bannerSrc, bannerPosY, lines: rest };
+    return { title: firstLine, bannerSrc, bannerPosY, body: rest.join('\n') };
 }
 
 function serializeMarkdownDoc(doc: ParsedDoc): string {
     const header = doc.bannerSrc
         ? `${doc.title}\n![banner](${doc.bannerSrc})<!-- posY:${Math.round(doc.bannerPosY)} -->`
         : doc.title;
-    const body = doc.lines.join('\n');
-    return body ? `${header}\n\n${body}` : `${header}\n`;
+    return doc.body ? `${header}\n\n${doc.body}` : `${header}\n`;
 }
 
 function useResolvedMediaUrl(rawPath: string | null) {
@@ -141,7 +106,6 @@ function useResolvedMediaUrl(rawPath: string | null) {
         if (!rawPath || fallbackUsed) return;
         setFallbackUsed(true);
 
-        // Only docs-relative paths work with readDocBinaryBase64
         const isAbs = rawPath.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(rawPath);
         if (isAbs || rawPath.startsWith('locomotion-media://')) return;
 
@@ -149,182 +113,277 @@ function useResolvedMediaUrl(rawPath: string | null) {
             const res = await window.db.readDocBinaryBase64(rawPath);
             setUrl(res.dataUrl);
         } catch {
-            // Keep broken/empty state if unreadable
+            // Ignore
         }
     }, [rawPath, fallbackUsed]);
 
     return { url, onImageError };
 }
 
-function renderInlineMarkdown(
-    text: string,
-    onOpenLink: (target: string) => void
-): React.ReactNode[] {
-    //const tokenRegex = /(\[[^\]]+\]\([^)]+\)|\[\[[^\]]+\]\]|<mark\b[^>]*>[\s\S]*?<\/mark>|<span\b[^>]*>[\s\S]*?<\/span>|<u>[\s\S]*?<\/u>|\*\*\*\*[^*]+\*\*\*\*|\*\*[^*]+\*\*|\*[^*]+\*)/g;
-    const tokenRegex =
-        /(\[[^\]]+\]\([^)]+\)|\[\[[^\]]+\]\]|<mark\b[^>]*>[\s\S]*?<\/mark>|<span\b[^>]*>[\s\S]*?<\/span>|<u>[\s\S]*?<\/u>|\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*]+\*)/g;
-    const parts = text.split(tokenRegex).filter(Boolean);
-
-    return parts.map((part, idx) => {
-        const mdLink = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(part);
-        if (mdLink) {
-            const label = mdLink[1].trim();
-            const target = mdLink[2].trim();
-            return (
-                <button
-                    key={idx}
-                    type="button"
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenLink(target);
-                    }}
-                    className="mx-0.5 inline rounded bg-sky-500/15 px-1 text-sky-300 underline decoration-sky-400/60 hover:bg-sky-500/25"
-                >
-                    {label}
-                </button>
-            );
-        }
-
-        const wiki = /^\[\[([^\]]+)\]\]$/.exec(part);
-        if (wiki) {
-            const target = wiki[1].trim();
-            return (
-                <button
-                    key={idx}
-                    type="button"
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenLink(target);
-                    }}
-                    className="mx-0.5 inline rounded bg-sky-500/15 px-1 text-sky-300 underline decoration-sky-400/60 hover:bg-sky-500/25"
-                >
-                    {target}
-                </button>
-            );
-        }
-
-        const mark =
-            /^<mark\b[^>]*style="background-color:\s*([^";]+)[^"]*"[^>]*>([\s\S]*?)<\/mark>$/i.exec(
-                part
-            );
-        if (mark) {
-            return (
-                <mark
-                    key={idx}
-                    style={{ backgroundColor: mark[1] }}
-                    className="rounded px-0.5 text-neutral-950"
-                >
-                    {mark[2]}
-                </mark>
-            );
-        }
-
-        const spanColor =
-            /^<span\b[^>]*style="color:\s*([^";]+)[^"]*"[^>]*>([\s\S]*?)<\/span>$/i.exec(part);
-        if (spanColor) {
-            return (
-                <span key={idx} style={{ color: spanColor[1] }}>
-                    {spanColor[2]}
-                </span>
-            );
-        }
-
-        const underline = /^<u>([\s\S]*?)<\/u>$/i.exec(part);
-        if (underline) {
-            return (
-                <span key={idx} className="underline">
-                    {underline[1]}
-                </span>
-            );
-        }
-
-        if (part.startsWith('***') && part.endsWith('***') && part.length > 6) {
-            return (
-                <strong key={idx} className="font-bold text-white">
-                    <em className="italic">{part.slice(3, -3)}</em>
-                </strong>
-            );
-        }
-        if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-            return (
-                <strong key={idx} className="font-bold text-white">
-                    {part.slice(2, -2)}
-                </strong>
-            );
-        }
-        if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-            return (
-                <em key={idx} className="italic text-neutral-100">
-                    {part.slice(1, -1)}
-                </em>
-            );
-        }
-
-        return <React.Fragment key={idx}>{part}</React.Fragment>;
-    });
-}
-
-const DiscordCodeBlock: React.FC<{
-    lang: string;
-    code: string;
-    onEdit: () => void;
-}> = ({ lang, code, onEdit }) => {
-    const [copied, setCopied] = useState(false);
-    const language = normalizeFenceLang(lang);
-
-    const handleCopy = async (e: React.MouseEvent) => {
-        e.stopPropagation();
-        try {
-            await navigator.clipboard.writeText(code);
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1400);
-        } catch {
-            // Ignore clipboard errors in restricted contexts
-        }
+type InlineRun =
+    | { kind: 'text'; start: number; end: number; text: string }
+    | {
+        kind: 'styled';
+        start: number;
+        end: number;
+        openMarker: string;
+        closeMarker: string;
+        content: string;
+        bold?: boolean;
+        italic?: boolean;
+        underline?: boolean;
+        bg?: string;
+        color?: string;
+    }
+    | {
+        kind: 'link';
+        start: number;
+        end: number;
+        openMarker: string;
+        closeMarker: string;
+        label: string;
+        target: string;
+        isWiki: boolean;
+    }
+    | {
+        kind: 'image';
+        start: number;
+        end: number;
+        raw: string;
+        alt: string;
+        src: string;
     };
 
-    return (
-        <div
-            onClick={onEdit}
-            title="Click to edit code block"
-            className="group relative my-3 cursor-text overflow-hidden rounded-lg border border-white/10 bg-[#111215] shadow-sm"
-        >
-            <div className="flex items-center justify-between border-b border-white/[0.07] bg-[#17181c] px-3 py-1 text-[11px] text-neutral-400">
-                <span className="font-mono lowercase tracking-wide text-neutral-300">
-                    {lang.trim() || 'code'}
-                </span>
-                <button
-                    type="button"
-                    onClick={handleCopy}
-                    className="rounded px-1.5 py-0.5 text-[11px] text-neutral-300 opacity-80 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
-                >
-                    {copied ? 'Copied' : 'Copy'}
-                </button>
-            </div>
+const INLINE_TOKEN_RE =
+    /(!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|\[\[[^\]]+\]\]|<mark\b[^>]*style="background-color:\s*([^";]+)[^"]*"[^>]*>([\s\S]*?)<\/mark>|<span\b[^>]*style="color:\s*([^";]+)[^"]*"[^>]*>([\s\S]*?)<\/span>|<u>([\s\S]*?)<\/u>|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/gi;
 
-            <Highlight code={code} language={language} theme={themes.vsDark}>
-                {({ className, style, tokens, getLineProps, getTokenProps }) => (
-                    <pre
-                        className={`${className} overflow-x-auto px-3.5 py-2.5 font-mono text-[13px] leading-relaxed`}
-                        style={{ ...style, backgroundColor: 'transparent', margin: 0 }}
-                    >
-                        {tokens.map((line, i) => (
-                            <div key={i} {...getLineProps({ line })}>
-                                {line.length === 0 ? (
-                                    <span>&nbsp;</span>
-                                ) : (
-                                    line.map((token, key) => (
-                                        <span key={key} {...getTokenProps({ token })} />
-                                    ))
-                                )}
-                            </div>
-                        ))}
-                    </pre>
-                )}
-            </Highlight>
-        </div>
+function parseInlineRuns(text: string): InlineRun[] {
+    const runs: InlineRun[] = [];
+    let lastIndex = 0;
+    INLINE_TOKEN_RE.lastIndex = 0;
+
+    let match: RegExpExecArray | null;
+    while ((match = INLINE_TOKEN_RE.exec(text)) !== null) {
+        const start = match.index;
+        const raw = match[0];
+        const end = start + raw.length;
+
+        if (start > lastIndex) {
+            runs.push({
+                kind: 'text',
+                start: lastIndex,
+                end: start,
+                text: text.slice(lastIndex, start),
+            });
+        }
+
+        const imgMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(raw);
+        if (imgMatch) {
+            runs.push({
+                kind: 'image',
+                start,
+                end,
+                raw,
+                alt: imgMatch[1],
+                src: imgMatch[2].trim(),
+            });
+        } else {
+            const mdLink = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(raw);
+            const wikiLink = /^\[\[([^\]]+)\]\]$/.exec(raw);
+            const markMatch =
+                /^<mark\b[^>]*style="background-color:\s*([^";]+)[^"]*"[^>]*>([\s\S]*?)<\/mark>$/i.exec(raw);
+            const spanMatch =
+                /^<span\b[^>]*style="color:\s*([^";]+)[^"]*"[^>]*>([\s\S]*?)<\/span>$/i.exec(raw);
+            const uMatch = /^<u>([\s\S]*?)<\/u>$/i.exec(raw);
+
+            if (mdLink) {
+                runs.push({
+                    kind: 'link',
+                    start,
+                    end,
+                    openMarker: '[',
+                    closeMarker: `](${mdLink[2]})`,
+                    label: mdLink[1],
+                    target: mdLink[2].trim(),
+                    isWiki: false,
+                });
+            } else if (wikiLink) {
+                runs.push({
+                    kind: 'link',
+                    start,
+                    end,
+                    openMarker: '[[',
+                    closeMarker: ']]',
+                    label: wikiLink[1],
+                    target: wikiLink[1].trim(),
+                    isWiki: true,
+                });
+            } else if (markMatch) {
+                const openEnd = raw.indexOf('>') + 1;
+                const closeStart = raw.length - '</mark>'.length;
+                runs.push({
+                    kind: 'styled',
+                    start,
+                    end,
+                    openMarker: raw.slice(0, openEnd),
+                    closeMarker: raw.slice(closeStart),
+                    content: markMatch[2],
+                    bg: markMatch[1],
+                });
+            } else if (spanMatch) {
+                const openEnd = raw.indexOf('>') + 1;
+                const closeStart = raw.length - '</span>'.length;
+                runs.push({
+                    kind: 'styled',
+                    start,
+                    end,
+                    openMarker: raw.slice(0, openEnd),
+                    closeMarker: raw.slice(closeStart),
+                    content: spanMatch[2],
+                    color: spanMatch[1],
+                });
+            } else if (uMatch) {
+                runs.push({
+                    kind: 'styled',
+                    start,
+                    end,
+                    openMarker: '<u>',
+                    closeMarker: '</u>',
+                    content: uMatch[1],
+                    underline: true,
+                });
+            } else if (raw.startsWith('***') && raw.endsWith('***') && raw.length > 6) {
+                runs.push({
+                    kind: 'styled',
+                    start,
+                    end,
+                    openMarker: '***',
+                    closeMarker: '***',
+                    content: raw.slice(3, -3),
+                    bold: true,
+                    italic: true,
+                });
+            } else if (raw.startsWith('**') && raw.endsWith('**') && raw.length > 4) {
+                runs.push({
+                    kind: 'styled',
+                    start,
+                    end,
+                    openMarker: '**',
+                    closeMarker: '**',
+                    content: raw.slice(2, -2),
+                    bold: true,
+                });
+            } else if (raw.startsWith('*') && raw.endsWith('*') && raw.length > 2) {
+                runs.push({
+                    kind: 'styled',
+                    start,
+                    end,
+                    openMarker: '*',
+                    closeMarker: '*',
+                    content: raw.slice(1, -1),
+                    italic: true,
+                });
+            } else {
+                runs.push({ kind: 'text', start, end, text: raw });
+            }
+        }
+
+        lastIndex = end;
+    }
+
+    if (lastIndex < text.length) {
+        runs.push({ kind: 'text', start: lastIndex, end: text.length, text: text.slice(lastIndex) });
+    }
+
+    return runs;
+}
+
+function isCaretInRange(caret: CaretRange | null, start: number, end: number): boolean {
+    if (!caret) return false;
+    // Touching or inside the token reveals its Markdown markers like Obsidian Live Preview
+    return caret.end >= start && caret.start <= end;
+}
+
+const MarkerSpan: React.FC<{ visible: boolean; text: string }> = ({ visible, text }) => (
+    <span className={visible ? 'text-neutral-500' : 'hidden'}>{text}</span>
+);
+
+const InlineMarkdownImage: React.FC<{ rawPath: string; alt: string }> = ({ rawPath, alt }) => {
+    const { url, onImageError } = useResolvedMediaUrl(rawPath);
+    if (!url) return null;
+    return (
+        <img
+            src={url}
+            alt={alt || rawPath}
+            onError={onImageError}
+            className="my-2 max-h-96 rounded-lg border border-white/10 object-contain"
+        />
     );
 };
+
+interface BlockSegment {
+    kind: 'paragraph' | 'fence';
+    start: number;
+    end: number;
+    text: string;
+    lang?: string;
+    code?: string;
+    fenceStartOffset?: number;
+    fenceEndOffset?: number;
+}
+
+function splitBodyIntoBlocks(body: string): BlockSegment[] {
+    const lines = body.split('\n');
+    const segments: BlockSegment[] = [];
+    let offset = 0;
+
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const lineStart = offset;
+        const lineEnd = lineStart + line.length;
+        const trimmed = line.trimStart();
+
+        if (trimmed.startsWith('```')) {
+            const lang = trimmed.slice(3).trim();
+            let closeLine = -1;
+            let scanOffset = lineEnd + 1;
+            for (let j = i + 1; j < lines.length; j++) {
+                const jLine = lines[j];
+                const jEnd = scanOffset + jLine.length;
+                if (jLine.trimStart().startsWith('```')) {
+                    closeLine = j;
+                    const codeStart = lineEnd + 1;
+                    const codeEnd = scanOffset - 1;
+                    segments.push({
+                        kind: 'fence',
+                        start: lineStart,
+                        end: jEnd,
+                        text: body.slice(lineStart, jEnd),
+                        lang,
+                        code: codeEnd > codeStart ? body.slice(codeStart, codeEnd) : '',
+                        fenceStartOffset: lineStart,
+                        fenceEndOffset: jEnd,
+                    });
+                    offset = jEnd + 1;
+                    i = closeLine;
+                    break;
+                }
+                scanOffset = jEnd + 1;
+            }
+            if (closeLine !== -1) continue;
+        }
+
+        segments.push({
+            kind: 'paragraph',
+            start: lineStart,
+            end: lineEnd,
+            text: line,
+        });
+        offset = lineEnd + 1;
+    }
+
+    return segments;
+}
 
 export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
     entry,
@@ -338,9 +397,10 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
         title: entry.name.replace(/\.md$/i, ''),
         bannerSrc: null,
         bannerPosY: 50,
-        lines: [''],
+        body: '',
     });
-    const [activeLineIndex, setActiveLineIndex] = useState<number | null>(null);
+    const [caret, setCaret] = useState<CaretRange | null>(null);
+    const [editingFenceRange, setEditingFenceRange] = useState<[number, number] | null>(null);
     const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
     const [bannerUrl, setBannerUrl] = useState<string | null>(null);
     const [repositioningBanner, setRepositioningBanner] = useState(false);
@@ -349,89 +409,45 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
     const [menu, setMenu] = useState<{
         x: number;
         y: number;
-        kind: 'banner' | 'line';
-        lineIndex: number;
-        hasSelection: boolean;
+        kind: 'banner' | 'body';
         selStart: number;
         selEnd: number;
     } | null>(null);
     const [linkPickerTarget, setLinkPickerTarget] = useState<{
-        lineIndex: number;
         selStart: number;
         selEnd: number;
     } | null>(null);
     const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
 
+    const cmHostRef = useRef<HTMLDivElement>(null);
+    const cmViewRef = useRef<EditorView | null>(null);
+    const activeEntryPathRef = useRef(entry.relativePath);
+    activeEntryPathRef.current = entry.relativePath;
+
+    const textareaRef = useRef<HTMLTextAreaElement>(null);
     const menuRef = useRef<HTMLDivElement>(null);
-    const activeInputRef = useRef<HTMLInputElement>(null);
     const bannerDragRef = useRef<{ startY: number; startPosY: number } | null>(null);
+    const bannerReqRef = useRef(0);
     const saveTimerRef = useRef<number | null>(null);
     const docRef = useRef(doc);
     docRef.current = doc;
+    const loadedPathRef = useRef<string | null>(null);
+    const dirtyRef = useRef(false);
+    const isSyncingDocRef = useRef(false);
+
+    const persistPath = useCallback(async (targetPath: string, nextDoc: ParsedDoc) => {
+        setSaving(true);
+        try {
+            await window.db.writeDocText(targetPath, serializeMarkdownDoc(nextDoc));
+        } finally {
+            setSaving(false);
+        }
+    }, []);
 
     const docFiles = useMemo(
         () => allEntries.filter((e) => e.kind === 'file' && e.extension === '.md'),
         [allEntries]
     );
-
-    // Clean up pending autosave timer on unmount or file switch
-    useEffect(() => {
-        return () => {
-            if (saveTimerRef.current !== null) {
-                window.clearTimeout(saveTimerRef.current);
-                saveTimerRef.current = null;
-            }
-        };
-    }, [entry.relativePath]);
-
-    // Load file content
-    useEffect(() => {
-        let cancelled = false;
-        setMenu(null);
-        setActiveLineIndex(null);
-        setRepositioningBanner(false);
-
-        if (isImageFile) {
-            window.db.readDocBinaryBase64(entry.relativePath).then((res) => {
-                if (!cancelled) setImageDataUrl(res.dataUrl);
-            });
-            return () => {
-                cancelled = true;
-            };
-        }
-
-        setImageDataUrl(null);
-        window.db.readDocText(entry.relativePath).then((raw) => {
-            if (cancelled) return;
-            setDoc(parseMarkdownDoc(raw, entry.name.replace(/\.md$/i, '')));
-        });
-
-        return () => {
-            cancelled = true;
-        };
-    }, [entry.relativePath, entry.name, isImageFile]);
-
-    // Focus the raw input whenever activeLineIndex changes
-    useEffect(() => {
-        if (activeLineIndex !== null) {
-            activeInputRef.current?.focus();
-        }
-    }, [activeLineIndex]);
-
-    // Resolve banner media URL
-    useEffect(() => {
-        let cancelled = false;
-        if (!doc.bannerSrc) {
-            setBannerUrl(null);
-            return;
-        }
-        window.db.resolveDocMediaUrl(doc.bannerSrc).then((url) => {
-            if (!cancelled) setBannerUrl(url);
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, [doc.bannerSrc]);
 
     const persistNow = useCallback(
         async (nextDoc: ParsedDoc) => {
@@ -449,16 +465,150 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
     const scheduleSave = useCallback(
         (nextDoc: ParsedDoc) => {
             setDoc(nextDoc);
+            docRef.current = nextDoc;
+            dirtyRef.current = true;
+            const targetPath = activeEntryPathRef.current;
+
             if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
             saveTimerRef.current = window.setTimeout(() => {
                 saveTimerRef.current = null;
-                persistNow(nextDoc);
+                if (!dirtyRef.current) return;
+                dirtyRef.current = false;
+                void persistPath(targetPath, docRef.current);
             }, 250);
         },
-        [persistNow]
+        [persistPath]
     );
 
-    // Vertical banner repositioning
+    useEffect(() => {
+        const pathToFlush = entry.relativePath;
+        return () => {
+            if (saveTimerRef.current !== null) {
+                window.clearTimeout(saveTimerRef.current);
+                saveTimerRef.current = null;
+            }
+            if (!isImageFile && dirtyRef.current && loadedPathRef.current === pathToFlush) {
+                dirtyRef.current = false;
+                void window.db.writeDocText(pathToFlush, serializeMarkdownDoc(docRef.current));
+            }
+        };
+    }, [entry.relativePath, isImageFile]);
+
+    // Mount CodeMirror 6 once per file load
+    useEffect(() => {
+        if (isImageFile || !cmHostRef.current) return;
+
+        const view = new EditorView({
+            state: EditorState.create({
+                doc: docRef.current.body,
+                extensions: [
+                    history(),
+                    keymap.of([...defaultKeymap, ...historyKeymap]),
+                    EditorView.lineWrapping,
+                    createLivePreviewExtension({
+                        onOpenLink: handleOpenLinkTarget,
+                        resolveMediaUrl: (rawPath) => window.db.resolveDocMediaUrl(rawPath),
+                    }),
+                    EditorView.updateListener.of((update) => {
+                        if (update.docChanged && !isSyncingDocRef.current && loadedPathRef.current === activeEntryPathRef.current) {
+                            const nextBody = update.state.doc.toString();
+                            scheduleSave({ ...docRef.current, body: nextBody });
+                        }
+                    }),
+                ],
+            }),
+            parent: cmHostRef.current,
+        });
+
+        cmViewRef.current = view;
+        return () => {
+            view.destroy();
+            cmViewRef.current = null;
+        };
+    }, [entry.relativePath, isImageFile]);
+
+    useEffect(() => {
+        return () => {
+            if (saveTimerRef.current !== null) {
+                window.clearTimeout(saveTimerRef.current);
+                saveTimerRef.current = null;
+            }
+        };
+    }, [entry.relativePath]);
+
+    useEffect(() => {
+        let cancelled = false;
+        const targetPath = entry.relativePath;
+
+        loadedPathRef.current = null;
+        dirtyRef.current = false;
+        setMenu(null);
+        setCaret(null);
+        setEditingFenceRange(null);
+        setRepositioningBanner(false);
+        setBannerUrl(null);
+        setImageDataUrl(null);
+
+        if (isImageFile) {
+            window.db.readDocBinaryBase64(targetPath).then((res) => {
+                if (!cancelled) setImageDataUrl(res.dataUrl);
+            });
+            return () => {
+                cancelled = true;
+            };
+        }
+
+        window.db.readDocText(targetPath).then((raw) => {
+            if (cancelled || activeEntryPathRef.current !== targetPath) return;
+            const parsed = parseMarkdownDoc(raw, entry.name.replace(/\.md$/i, ''));
+            docRef.current = parsed;
+            loadedPathRef.current = targetPath;
+            dirtyRef.current = false;
+            setDoc(parsed);
+
+            const view = cmViewRef.current;
+            if (view && view.state.doc.toString() !== parsed.body) {
+                isSyncingDocRef.current = true;
+                try {
+                    view.dispatch({
+                        changes: { from: 0, to: view.state.doc.length, insert: parsed.body },
+                    });
+                } finally {
+                    isSyncingDocRef.current = false;
+                }
+            }
+        });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [entry.relativePath, entry.name, isImageFile]);
+
+    useEffect(() => {
+        let cancelled = false;
+        const reqId = ++bannerReqRef.current;
+
+        if (!doc.bannerSrc) {
+            setBannerUrl(null);
+            return;
+        }
+
+        window.db
+            .resolveDocMediaUrl(doc.bannerSrc)
+            .then((url) => {
+                if (cancelled || bannerReqRef.current !== reqId) return;
+                setBannerUrl(url || null);
+            })
+            .catch(() => {
+                if (cancelled || bannerReqRef.current !== reqId) return;
+                setBannerUrl(null);
+            });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [entry.relativePath, doc.bannerSrc]);
+
     useEffect(() => {
         if (!repositioningBanner) return;
         const onMove = (e: MouseEvent) => {
@@ -480,7 +630,6 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
         };
     }, [repositioningBanner, persistNow]);
 
-    // Close menus on outside click / Esc (ignoring clicks inside menuRef)
     useEffect(() => {
         if (!menu && !linkPickerTarget) return;
         const onDown = (e: MouseEvent) => {
@@ -513,57 +662,79 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
         setMenuPos({ left, top });
     }, [menu]);
 
-    const updateLine = (index: number, value: string) => {
-        const nextLines = [...doc.lines];
-        nextLines[index] = value;
-        scheduleSave({ ...doc, lines: nextLines });
+    const syncCaretFromTextarea = useCallback(() => {
+        const ta = textareaRef.current;
+        if (!ta) return;
+        const start = ta.selectionStart ?? 0;
+        const end = ta.selectionEnd ?? start;
+        setCaret({ start, end });
+        if (editingFenceRange) {
+            const [fStart, fEnd] = editingFenceRange;
+            if (end < fStart || start > fEnd) {
+                setEditingFenceRange(null);
+            }
+        }
+    }, [editingFenceRange]);
+
+    const replaceBodyRange = (
+        start: number,
+        end: number,
+        replacement: string,
+        focusOffset?: number
+    ) => {
+        const view = cmViewRef.current;
+        if (!view) return;
+        const anchor = focusOffset ?? start + replacement.length;
+        view.dispatch({
+            changes: { from: start, to: end, insert: replacement },
+            selection: { anchor },
+            scrollIntoView: true,
+        });
+        view.focus();
     };
 
-    const wrapSelectionInLine = (
-        lineIndex: number,
+    const wrapSelection = (
         start: number,
         end: number,
         prefix: string,
         suffix = prefix,
         placeholder = 'text'
     ) => {
-        const line = doc.lines[lineIndex] ?? '';
-        const selected = line.slice(start, end) || placeholder;
-        const nextLine = line.slice(0, start) + prefix + selected + suffix + line.slice(end);
-        updateLine(lineIndex, nextLine);
-        requestAnimationFrame(() => {
-            const inp = activeInputRef.current;
-            if (!inp) return;
-            inp.focus();
-            inp.setSelectionRange(start + prefix.length, start + prefix.length + selected.length);
-        });
+        const selected = doc.body.slice(start, end) || placeholder;
+        const wrapped = `${prefix}${selected}${suffix}`;
+        replaceBodyRange(
+            start,
+            end,
+            wrapped,
+            start + prefix.length + selected.length
+        );
     };
 
-    const setHeadingOnLine = (lineIndex: number, level: 1 | 2 | 3) => {
-        const stripped = (doc.lines[lineIndex] ?? '').replace(/^#{1,6}\s*/, '');
-        updateLine(lineIndex, `${'#'.repeat(level)} ${stripped}`);
+    const setHeadingAtCaret = (pos: number, level: 1 | 2 | 3) => {
+        const lineStart = doc.body.lastIndexOf('\n', pos - 1) + 1;
+        const lineEndIdx = doc.body.indexOf('\n', pos);
+        const lineEnd = lineEndIdx === -1 ? doc.body.length : lineEndIdx;
+        const currentLine = doc.body.slice(lineStart, lineEnd);
+        const stripped = currentLine.replace(/^#{1,6}\s*/, '');
+        const prefix = `${'#'.repeat(level)} `;
+        replaceBodyRange(lineStart, lineEnd, `${prefix}${stripped}`);
     };
 
-    const insertImageLine = (imagePath: string, atIndex?: number) => {
+    const insertImageAt = (imagePath: string, atPos?: number) => {
         const snippet = `![image](${imagePath})`;
-        const targetIdx = atIndex ?? activeLineIndex ?? doc.lines.length;
-        const nextLines = [...doc.lines];
-        if (nextLines[targetIdx] === '') {
-            nextLines[targetIdx] = snippet;
-        } else {
-            nextLines.splice(targetIdx + 1, 0, snippet);
-        }
-        scheduleSave({ ...doc, lines: nextLines });
+        const pos = atPos ?? caret?.start ?? doc.body.length;
+        const needsLeadingNl = pos > 0 && doc.body[pos - 1] !== '\n';
+        const insertion = `${needsLeadingNl ? '\n' : ''}${snippet}\n`;
+        replaceBodyRange(pos, pos, insertion);
     };
 
     const handleClipboardOrDroppedImage = async (
         e: React.ClipboardEvent | React.DragEvent,
-        lineIndex?: number
+        pos?: number
     ) => {
         const dt = 'clipboardData' in e ? e.clipboardData : e.dataTransfer;
         if (!dt) return;
 
-        // 1. Files with a real path on disk (in or out of project -> reuse path)
         if (dt.files && dt.files.length > 0) {
             const file = dt.files[0] as File & { path?: string };
             const ext = file.name.includes('.')
@@ -571,12 +742,11 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                 : '';
             if (file.path && (file.type.startsWith('image/') || IMAGE_EXTS.has(ext))) {
                 e.preventDefault();
-                insertImageLine(file.path, lineIndex);
+                insertImageAt(file.path, pos);
                 return;
             }
         }
 
-        // 2. Binary clipboard image (e.g. screenshot / copied pixels -> .images/)
         if ('items' in dt) {
             for (const item of Array.from(dt.items)) {
                 if (item.kind === 'file' && item.type.startsWith('image/')) {
@@ -591,19 +761,18 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                         binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
                     }
                     const savedRel = await window.db.saveClipboardImage(btoa(binary), blob.type);
-                    insertImageLine(savedRel, lineIndex);
+                    insertImageAt(savedRel, pos);
                     await onEntriesChanged();
                     return;
                 }
             }
         }
 
-        // 3. Native Electron clipboard image fallback (for paste events)
         if ('clipboardData' in e) {
             const nativeRel = await window.db.saveClipboardNativeImage();
             if (nativeRel) {
                 e.preventDefault();
-                insertImageLine(nativeRel, lineIndex);
+                insertImageAt(nativeRel, pos);
                 await onEntriesChanged();
             }
         }
@@ -627,6 +796,8 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
         if (exact) onOpenEntry(exact.relativePath);
     };
 
+    const segments = useMemo(() => splitBodyIntoBlocks(doc.body), [doc.body]);
+
     if (isImageFile) {
         return (
             <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center bg-[#191919] p-8">
@@ -644,11 +815,13 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
         );
     }
 
+    const activeSelStart = caret?.start ?? doc.body.length;
+    const activeSelEnd = caret?.end ?? activeSelStart;
+
     return (
         <div
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => handleClipboardOrDroppedImage(e)}
-            onClick={() => setActiveLineIndex(null)}
             className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-[#191919]"
         >
             {/* Top minimal bar */}
@@ -659,10 +832,7 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                     {!doc.bannerSrc && (
                         <button
                             type="button"
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                handleChooseBannerImage();
-                            }}
+                            onClick={handleChooseBannerImage}
                             className="flex items-center gap-1 rounded border border-white/10 px-2 py-1 text-xs text-neutral-300 hover:bg-white/10"
                         >
                             <ImagePlus className="h-3.5 w-3.5" />
@@ -673,9 +843,8 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
             </div>
 
             {/* Banner + Title */}
-            {/* Banner + Title */}
-            <div className="w-full pt-0" onClick={(e) => e.stopPropagation()}>
-                {doc.bannerSrc && bannerUrl ? (
+            <div className="w-full pt-0">
+                {doc.bannerSrc ? (
                     <div
                         onContextMenu={(e) => {
                             e.preventDefault();
@@ -684,8 +853,6 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                 x: e.clientX,
                                 y: e.clientY,
                                 kind: 'banner',
-                                lineIndex: 0,
-                                hasSelection: false,
                                 selStart: 0,
                                 selEnd: 0,
                             });
@@ -697,19 +864,32 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                         className={`relative mb-6 h-56 w-full ${repositioningBanner ? 'cursor-ns-resize ring-2 ring-sky-400' : ''
                             }`}
                     >
-                        {/* Full-width edge-to-edge image frame */}
                         <div className="relative h-full w-full overflow-hidden border-b border-white/10 bg-[#141414]">
-                            <img
-                                src={bannerUrl}
-                                alt="banner"
-                                draggable={false}
-                                style={{ objectPosition: `50% ${doc.bannerPosY}%` }}
-                                className="h-full w-full select-none object-cover"
-                            />
+                            {bannerUrl && (
+                                <img
+                                    src={bannerUrl}
+                                    alt="banner"
+                                    draggable={false}
+                                    onError={async (e) => {
+                                        const img = e.currentTarget;
+                                        if (img.dataset.fallbackTried || !doc.bannerSrc) return;
+                                        img.dataset.fallbackTried = '1';
+                                        const isAbs = doc.bannerSrc.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(doc.bannerSrc);
+                                        if (isAbs || doc.bannerSrc.startsWith('locomotion-media://')) return;
+                                        try {
+                                            const res = await window.db.readDocBinaryBase64(doc.bannerSrc);
+                                            if (res?.dataUrl) setBannerUrl(res.dataUrl);
+                                        } catch {
+                                            // Ignore
+                                        }
+                                    }}
+                                    style={{ objectPosition: `50% ${doc.bannerPosY}%` }}
+                                    className="h-full w-full select-none object-cover"
+                                />
+                            )}
                             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/65 to-transparent" />
                         </div>
 
-                        {/* Title pill aligned with the max-w-4xl px-6 body column */}
                         <div className="pointer-events-none absolute inset-x-0 -bottom-5 z-10">
                             <div className="mx-auto w-full max-w-4xl px-6">
                                 <div className="pointer-events-auto relative ml-10 inline-flex items-center rounded-lg border border-white/15 bg-[#252a32]/95 px-3 py-1.5 shadow-lg backdrop-blur-sm focus-within:border-sky-400">
@@ -748,196 +928,29 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                 )}
             </div>
 
-            {/* Seamless live-preview lines */}
+            {/* Seamless Obsidian-style Live Preview + Caret-Synced Body */}
             <div
-                className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-1 px-6 py-5"
-                onClick={(e) => {
-                    e.stopPropagation();
-                    if (e.target === e.currentTarget) {
-                        setActiveLineIndex(doc.lines.length - 1);
-                    }
+                className="mx-auto w-full max-w-4xl flex-1 px-6 py-5"
+                onPaste={(e) => {
+                    const view = cmViewRef.current;
+                    const pos = view?.state.selection.main.from ?? docRef.current.body.length;
+                    handleClipboardOrDroppedImage(e, pos);
+                }}
+                onContextMenu={(e) => {
+                    const view = cmViewRef.current;
+                    if (!view) return;
+                    e.preventDefault();
+                    const { from, to } = view.state.selection.main;
+                    setMenu({
+                        x: e.clientX,
+                        y: e.clientY,
+                        kind: 'body',
+                        selStart: from,
+                        selEnd: to,
+                    });
                 }}
             >
-                {(() => {
-                    type RenderSegment =
-                        | { kind: 'line'; lineIndex: number; text: string }
-                        | {
-                            kind: 'code-fence';
-                            startLine: number;
-                            endLine: number;
-                            lang: string;
-                            code: string;
-                        };
-
-                    const segments: RenderSegment[] = [];
-                    for (let i = 0; i < doc.lines.length; i++) {
-                        const trimmed = doc.lines[i].trimStart();
-                        if (trimmed.startsWith('```')) {
-                            const lang = trimmed.slice(3).trim();
-                            let closeIdx = -1;
-                            for (let j = i + 1; j < doc.lines.length; j++) {
-                                if (doc.lines[j].trimStart().startsWith('```')) {
-                                    closeIdx = j;
-                                    break;
-                                }
-                            }
-                            if (closeIdx !== -1) {
-                                segments.push({
-                                    kind: 'code-fence',
-                                    startLine: i,
-                                    endLine: closeIdx,
-                                    lang,
-                                    code: doc.lines.slice(i + 1, closeIdx).join('\n'),
-                                });
-                                i = closeIdx;
-                                continue;
-                            }
-                        }
-                        segments.push({ kind: 'line', lineIndex: i, text: doc.lines[i] });
-                    }
-
-                    const renderRawLine = (line: string, i: number) => (
-                        <input
-                            key={i}
-                            ref={activeLineIndex === i ? activeInputRef : undefined}
-                            value={line}
-                            onChange={(e) => updateLine(i, e.target.value)}
-                            onPaste={(e) => handleClipboardOrDroppedImage(e, i)}
-                            onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    const pos = e.currentTarget.selectionStart ?? line.length;
-                                    const before = line.slice(0, pos);
-                                    const after = line.slice(pos);
-                                    const nextLines = [...doc.lines];
-                                    nextLines.splice(i, 1, before, after);
-                                    scheduleSave({ ...doc, lines: nextLines });
-                                    setActiveLineIndex(i + 1);
-                                } else if (e.key === 'Backspace' && line === '' && doc.lines.length > 1) {
-                                    e.preventDefault();
-                                    const nextLines = doc.lines.filter((_, idx) => idx !== i);
-                                    scheduleSave({ ...doc, lines: nextLines });
-                                    setActiveLineIndex(Math.max(0, i - 1));
-                                } else if (e.key === 'ArrowUp' && i > 0) {
-                                    e.preventDefault();
-                                    setActiveLineIndex(i - 1);
-                                } else if (e.key === 'ArrowDown' && i < doc.lines.length - 1) {
-                                    e.preventDefault();
-                                    setActiveLineIndex(i + 1);
-                                }
-                            }}
-                            onContextMenu={(e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                const start = e.currentTarget.selectionStart ?? 0;
-                                const end = e.currentTarget.selectionEnd ?? 0;
-                                setMenu({
-                                    x: e.clientX,
-                                    y: e.clientY,
-                                    kind: 'line',
-                                    lineIndex: i,
-                                    hasSelection: end > start,
-                                    selStart: start,
-                                    selEnd: end,
-                                });
-                            }}
-                            placeholder="…"
-                            className="w-full rounded bg-white/[0.04] px-1.5 py-0.5 font-mono text-sm leading-relaxed text-neutral-100 outline-none ring-1 ring-white/10"
-                        />
-                    );
-
-                    return segments.map((seg) => {
-                        if (seg.kind === 'code-fence') {
-                            const isEditingFence =
-                                activeLineIndex !== null &&
-                                activeLineIndex >= seg.startLine &&
-                                activeLineIndex <= seg.endLine;
-
-                            if (!isEditingFence) {
-                                return (
-                                    <DiscordCodeBlock
-                                        key={`fence-${seg.startLine}`}
-                                        lang={seg.lang}
-                                        code={seg.code}
-                                        onEdit={() => setActiveLineIndex(seg.startLine + 1)}
-                                    />
-                                );
-                            }
-
-                            return (
-                                <div
-                                    key={`fence-edit-${seg.startLine}`}
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="my-2 flex flex-col gap-1 rounded-lg border border-sky-500/30 bg-[#121316] p-2"
-                                >
-                                    {Array.from({ length: seg.endLine - seg.startLine + 1 }, (_, offset) => {
-                                        const lineIdx = seg.startLine + offset;
-                                        return renderRawLine(doc.lines[lineIdx] ?? '', lineIdx);
-                                    })}
-                                </div>
-                            );
-                        }
-
-                        const i = seg.lineIndex;
-                        const line = seg.text;
-
-                        if (activeLineIndex === i) {
-                            return renderRawLine(line, i);
-                        }
-
-                        const h3 = /^###\s+(.*)$/.exec(line);
-                        const h2 = /^##\s+(.*)$/.exec(line);
-                        const h1 = /^#\s+(.*)$/.exec(line);
-                        const img = /^!\[[^\]]*\]\((.+)\)$/.exec(line.trim());
-
-                        return (
-                            <div
-                                key={i}
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    setActiveLineIndex(i);
-                                }}
-                                onContextMenu={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    setActiveLineIndex(i);
-                                    setMenu({
-                                        x: e.clientX,
-                                        y: e.clientY,
-                                        kind: 'line',
-                                        lineIndex: i,
-                                        hasSelection: false,
-                                        selStart: 0,
-                                        selEnd: 0,
-                                    });
-                                }}
-                                className="min-h-[1.6rem] cursor-text rounded px-1.5 py-0.5 hover:bg-white/[0.02]"
-                            >
-                                {img ? (
-                                    <InlineMarkdownImage rawPath={img[1]} />
-                                ) : h1 ? (
-                                    <h1 className="text-2xl font-bold text-white">
-                                        {renderInlineMarkdown(h1[1], handleOpenLinkTarget)}
-                                    </h1>
-                                ) : h2 ? (
-                                    <h2 className="text-xl font-semibold text-white">
-                                        {renderInlineMarkdown(h2[1], handleOpenLinkTarget)}
-                                    </h2>
-                                ) : h3 ? (
-                                    <h3 className="text-lg font-semibold text-white">
-                                        {renderInlineMarkdown(h3[1], handleOpenLinkTarget)}
-                                    </h3>
-                                ) : line === '' ? (
-                                    <span className="text-sm text-transparent">.</span>
-                                ) : (
-                                    <p className="text-sm leading-relaxed text-neutral-200">
-                                        {renderInlineMarkdown(line, handleOpenLinkTarget)}
-                                    </p>
-                                )}
-                            </div>
-                        );
-                    });
-                })()}
+                <div ref={cmHostRef} className="min-h-[24rem]" />
             </div>
 
             {/* Context menu */}
@@ -946,10 +959,6 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                     <div
                         ref={menuRef}
                         onMouseDown={(e) => e.stopPropagation()}
-                        /*style={{
-                            left: Math.max(8, Math.min(menu.x, window.innerWidth - 240)),
-                            top: Math.max(8, Math.min(menu.y, window.innerHeight - 360)),
-                        }}*/
                         style={{
                             left: menuPos?.left ?? menu.x,
                             top: menuPos?.top ?? menu.y,
@@ -993,29 +1002,27 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                     Remove banner
                                 </button>
                             </>
-                        ) : menu.hasSelection ? (
+                        ) : (
                             <>
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        const text = (doc.lines[menu.lineIndex] ?? '').slice(menu.selStart, menu.selEnd);
-                                        navigator.clipboard?.writeText(text);
-                                        setMenu(null);
-                                    }}
-                                    className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 hover:bg-white/10"
-                                >
-                                    <Copy className="h-3.5 w-3.5" />
-                                    Copy
-                                </button>
+                                {menu.selEnd > menu.selStart && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const text = doc.body.slice(menu.selStart, menu.selEnd);
+                                            navigator.clipboard?.writeText(text);
+                                            setMenu(null);
+                                        }}
+                                        className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 hover:bg-white/10"
+                                    >
+                                        <Copy className="h-3.5 w-3.5" />
+                                        Copy
+                                    </button>
+                                )}
                                 <button
                                     type="button"
                                     onClick={async () => {
                                         const text = (await navigator.clipboard?.readText()) ?? '';
-                                        const line = doc.lines[menu.lineIndex] ?? '';
-                                        updateLine(
-                                            menu.lineIndex,
-                                            line.slice(0, menu.selStart) + text + line.slice(menu.selEnd)
-                                        );
+                                        replaceBodyRange(menu.selStart, menu.selEnd, text);
                                         setMenu(null);
                                     }}
                                     className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 hover:bg-white/10"
@@ -1023,11 +1030,24 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                     <ClipboardPaste className="h-3.5 w-3.5" />
                                     Paste
                                 </button>
+                                <button
+                                    type="button"
+                                    onClick={async () => {
+                                        const pos = menu.selStart;
+                                        setMenu(null);
+                                        const picked = await window.db.pickImageFile();
+                                        if (picked) insertImageAt(picked, pos);
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 hover:bg-white/10"
+                                >
+                                    <ImagePlus className="h-3.5 w-3.5" />
+                                    Add image
+                                </button>
                                 <div className="my-1 border-t border-white/10" />
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        wrapSelectionInLine(menu.lineIndex, menu.selStart, menu.selEnd, '**');
+                                        wrapSelection(menu.selStart, menu.selEnd, '**');
                                         setMenu(null);
                                     }}
                                     className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 hover:bg-white/10"
@@ -1038,7 +1058,7 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        wrapSelectionInLine(menu.lineIndex, menu.selStart, menu.selEnd, '*');
+                                        wrapSelection(menu.selStart, menu.selEnd, '*');
                                         setMenu(null);
                                     }}
                                     className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 hover:bg-white/10"
@@ -1049,7 +1069,7 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        wrapSelectionInLine(menu.lineIndex, menu.selStart, menu.selEnd, '<u>', '</u>');
+                                        wrapSelection(menu.selStart, menu.selEnd, '<u>', '</u>');
                                         setMenu(null);
                                     }}
                                     className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 hover:bg-white/10"
@@ -1067,8 +1087,7 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                             key={c}
                                             type="button"
                                             onClick={() => {
-                                                wrapSelectionInLine(
-                                                    menu.lineIndex,
+                                                wrapSelection(
                                                     menu.selStart,
                                                     menu.selEnd,
                                                     `<mark style="background-color: ${c}">`,
@@ -1091,8 +1110,7 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                             key={c}
                                             type="button"
                                             onClick={() => {
-                                                wrapSelectionInLine(
-                                                    menu.lineIndex,
+                                                wrapSelection(
                                                     menu.selStart,
                                                     menu.selEnd,
                                                     `<span style="color: ${c}">`,
@@ -1110,7 +1128,6 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                     type="button"
                                     onClick={() => {
                                         setLinkPickerTarget({
-                                            lineIndex: menu.lineIndex,
                                             selStart: menu.selStart,
                                             selEnd: menu.selEnd,
                                         });
@@ -1127,7 +1144,7 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                     <button
                                         type="button"
                                         onClick={() => {
-                                            setHeadingOnLine(menu.lineIndex, 1);
+                                            setHeadingAtCaret(menu.selStart, 1);
                                             setMenu(null);
                                         }}
                                         className="flex items-center justify-center gap-1 rounded py-1 hover:bg-white/10"
@@ -1137,7 +1154,7 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                     <button
                                         type="button"
                                         onClick={() => {
-                                            setHeadingOnLine(menu.lineIndex, 2);
+                                            setHeadingAtCaret(menu.selStart, 2);
                                             setMenu(null);
                                         }}
                                         className="flex items-center justify-center gap-1 rounded py-1 hover:bg-white/10"
@@ -1147,7 +1164,7 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                     <button
                                         type="button"
                                         onClick={() => {
-                                            setHeadingOnLine(menu.lineIndex, 3);
+                                            setHeadingAtCaret(menu.selStart, 3);
                                             setMenu(null);
                                         }}
                                         className="flex items-center justify-center gap-1 rounded py-1 hover:bg-white/10"
@@ -1155,38 +1172,6 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                         <Heading3 className="h-3.5 w-3.5" /> H3
                                     </button>
                                 </div>
-                            </>
-                        ) : (
-                            <>
-                                <button
-                                    type="button"
-                                    onClick={async () => {
-                                        const idx = menu.lineIndex;
-                                        setMenu(null);
-                                        const picked = await window.db.pickImageFile();
-                                        if (picked) insertImageLine(picked, idx);
-                                    }}
-                                    className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 hover:bg-white/10"
-                                >
-                                    <ImagePlus className="h-3.5 w-3.5" />
-                                    Add image
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={async () => {
-                                        const idx = menu.lineIndex;
-                                        setMenu(null);
-                                        const text = (await navigator.clipboard?.readText()) ?? '';
-                                        if (text) {
-                                            const line = doc.lines[idx] ?? '';
-                                            updateLine(idx, line + text);
-                                        }
-                                    }}
-                                    className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 hover:bg-white/10"
-                                >
-                                    <ClipboardPaste className="h-3.5 w-3.5" />
-                                    Paste
-                                </button>
                             </>
                         )}
                     </div>,
@@ -1211,14 +1196,13 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                         key={f.relativePath}
                                         type="button"
                                         onClick={() => {
-                                            const { lineIndex, selStart, selEnd } = linkPickerTarget;
-                                            const line = doc.lines[lineIndex] ?? '';
-                                            const selected = line.slice(selStart, selEnd).trim();
+                                            const { selStart, selEnd } = linkPickerTarget;
+                                            const selected = doc.body.slice(selStart, selEnd).trim();
                                             const label = selected || f.name.replace(/\.md$/i, '');
-                                            const replacement = `[${label}](${f.relativePath})`;
-                                            updateLine(
-                                                lineIndex,
-                                                line.slice(0, selStart) + replacement + line.slice(selEnd)
+                                            replaceBodyRange(
+                                                selStart,
+                                                selEnd,
+                                                `[${label}](${f.relativePath})`
                                             );
                                             setLinkPickerTarget(null);
                                         }}
@@ -1233,19 +1217,5 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                     document.body
                 )}
         </div>
-    );
-};
-
-const InlineMarkdownImage: React.FC<{ rawPath: string }> = ({ rawPath }) => {
-    const { url, onImageError } = useResolvedMediaUrl(rawPath);
-
-    if (!url) return null;
-    return (
-        <img
-            src={url}
-            alt={rawPath}
-            onError={onImageError}
-            className="max-h-96 rounded-lg border border-white/10 object-contain"
-        />
     );
 };
