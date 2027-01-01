@@ -805,7 +805,7 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
         });
         if (!isKeyboardOrMove) return;
 
-        const { state, startState } = update;
+        const { state, startState, view } = update;
         const main = state.selection.main;
         const prevMain = startState.selection.main;
         if (!main.empty || !prevMain.empty) return;
@@ -816,13 +816,12 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
         const prevLine = state.doc.lineAt(prevHead);
 
         const imageRanges = collectImageRanges(state);
-
-        // Do not hijack when the user is already on/touching an image line to edit it.
         if (imageRanges.some((r) => selectionTouches(state, r.from, r.to))) {
             return;
         }
 
         let target: number | null = null;
+        let isBigJumpRescue = false;
 
         // 1. Rescue upward moveVertically teleports that skip past an image line
         if (prevLine.number - line.number > 1) {
@@ -833,6 +832,7 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
             );
 
             if (crossedImage) {
+                isBigJumpRescue = true;
                 let rescueLineNo = Math.max(1, prevLine.number - 1);
                 while (rescueLineNo > 1) {
                     const candidate = state.doc.line(rescueLineNo);
@@ -863,15 +863,28 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
 
         if (target === null || target === head) return;
 
+        // Capture the outer overflow-y-auto scroller position before CM6's jump settles
+        const scroller = view.dom.closest('.overflow-y-auto') as HTMLElement | null;
+        const savedScrollTop = scroller ? scroller.scrollTop : null;
+
         guardingSelection = true;
         const nextAnchor = target;
         queueMicrotask(() => {
             try {
-                if (!update.view.dom.isConnected) return;
-                update.view.dispatch({
+                if (!view.dom.isConnected) return;
+                view.dispatch({
                     selection: { anchor: nextAnchor },
                     scrollIntoView: false,
                 });
+                if (scroller && savedScrollTop !== null && isBigJumpRescue) {
+                    scroller.scrollTop = savedScrollTop;
+                    requestAnimationFrame(() => {
+                        if (scroller.isConnected) scroller.scrollTop = savedScrollTop;
+                        requestAnimationFrame(() => {
+                            if (scroller.isConnected) scroller.scrollTop = savedScrollTop;
+                        });
+                    });
+                }
             } finally {
                 guardingSelection = false;
             }

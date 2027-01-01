@@ -114,6 +114,10 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
     const activeEntryPathRef = useRef(entry.relativePath);
     activeEntryPathRef.current = entry.relativePath;
     const scrollContainerRef = useRef<HTMLDivElement>(null);
+    const scrollRestoreLockRef = useRef<{
+        top: number | null;
+        until: number;
+    }>({ top: null, until: 0 });
 
     const menuRef = useRef<HTMLDivElement>(null);
     const bannerDragRef = useRef<{ startY: number; startPosY: number } | null>(null);
@@ -502,6 +506,14 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
         <div
             ref={scrollContainerRef}
             onScroll={() => {
+                const lock = scrollRestoreLockRef.current;
+                const el = scrollContainerRef.current;
+                if (el && lock.top !== null && performance.now() < lock.until) {
+                    if (Math.abs(el.scrollTop - lock.top) > 1) {
+                        el.scrollTop = lock.top;
+                        return;
+                    }
+                }
                 cmViewRef.current?.requestMeasure();
             }}
             onDragOver={(e) => e.preventDefault()}
