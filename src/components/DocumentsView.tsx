@@ -98,6 +98,9 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
     const renameInputRef = useRef<HTMLInputElement>(null);
     const renameCancelledRef = useRef(false);
 
+    const [focusedPath, setFocusedPath] = useState<string | null>(null);
+    const treeContainerRef = useRef<HTMLDivElement>(null);
+
     const sortBtnRef = useRef<HTMLButtonElement>(null);
     const sortMenuRef = useRef<HTMLDivElement>(null);
     const contextMenuRef = useRef<HTMLDivElement>(null);
@@ -150,6 +153,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
 
     useEffect(() => {
         setSelectedPath(null);
+        setFocusedPath(null);
         setClipboardPath(null);
         setExpandedFolders(new Set());
         refreshEntries();
@@ -250,24 +254,105 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
         [entries, selectedPath]
     );
 
+    const visibleEntries = useMemo<DocEntry[]>(() => {
+        const out: DocEntry[] = [];
+        const walk = (nodes: TreeNode[]) => {
+            for (const node of nodes) {
+                out.push(node.entry);
+                if (node.entry.kind === 'folder' && expandedFolders.has(node.entry.relativePath)) {
+                    walk(node.children);
+                }
+            }
+        };
+        walk(tree);
+        return out;
+    }, [tree, expandedFolders]);
+
+    const focusedEntry = useMemo(
+        () => visibleEntries.find((e) => e.relativePath === focusedPath) ?? null,
+        [visibleEntries, focusedPath]
+    );
+
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key !== 'F2') return;
             const active = document.activeElement;
-            if (
+            const isTyping =
                 active instanceof HTMLInputElement ||
                 active instanceof HTMLTextAreaElement ||
-                (active instanceof HTMLElement && active.isContentEditable)
-            ) {
+                (active instanceof HTMLElement && active.isContentEditable);
+
+            if (isTyping || prompt || contextMenu || sortMenuOpen || renamingPath) return;
+
+            if (e.key === 'F2') {
+                const target = focusedEntry ?? selectedEntry;
+                if (!target) return;
+                e.preventDefault();
+                startInlineRename(target);
                 return;
             }
-            if (!selectedEntry || prompt || renamingPath) return;
-            e.preventDefault();
-            startInlineRename(selectedEntry);
+
+            if (visibleEntries.length === 0) return;
+
+            const currentIdx = focusedPath
+                ? visibleEntries.findIndex((entry) => entry.relativePath === focusedPath)
+                : -1;
+
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                const nextIdx = currentIdx < 0 ? 0 : Math.min(visibleEntries.length - 1, currentIdx + 1);
+                const nextPath = visibleEntries[nextIdx].relativePath;
+                setFocusedPath(nextPath);
+                treeContainerRef.current
+                    ?.querySelector<HTMLElement>(`[data-tree-path="${CSS.escape(nextPath)}"]`)
+                    ?.scrollIntoView({ block: 'nearest' });
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                const prevIdx = currentIdx < 0 ? visibleEntries.length - 1 : Math.max(0, currentIdx - 1);
+                const prevPath = visibleEntries[prevIdx].relativePath;
+                setFocusedPath(prevPath);
+                treeContainerRef.current
+                    ?.querySelector<HTMLElement>(`[data-tree-path="${CSS.escape(prevPath)}"]`)
+                    ?.scrollIntoView({ block: 'nearest' });
+            } else if (e.key === 'ArrowRight' && focusedEntry?.kind === 'folder') {
+                e.preventDefault();
+                if (!expandedFolders.has(focusedEntry.relativePath)) {
+                    toggleFolder(focusedEntry.relativePath);
+                } else if (currentIdx + 1 < visibleEntries.length) {
+                    const child = visibleEntries[currentIdx + 1];
+                    if (child.parentPath === focusedEntry.relativePath) {
+                        setFocusedPath(child.relativePath);
+                    }
+                }
+            } else if (e.key === 'ArrowLeft' && focusedEntry) {
+                e.preventDefault();
+                if (focusedEntry.kind === 'folder' && expandedFolders.has(focusedEntry.relativePath)) {
+                    toggleFolder(focusedEntry.relativePath);
+                } else if (focusedEntry.parentPath) {
+                    setFocusedPath(focusedEntry.parentPath);
+                }
+            } else if (e.key === 'Enter' && focusedEntry) {
+                e.preventDefault();
+                setSelectedPath(focusedEntry.relativePath);
+                if (focusedEntry.kind === 'folder') {
+                    toggleFolder(focusedEntry.relativePath);
+                }
+            }
         };
+
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-    }, [selectedEntry, prompt, renamingPath, startInlineRename]);
+    }, [
+        visibleEntries,
+        focusedPath,
+        focusedEntry,
+        selectedEntry,
+        expandedFolders,
+        prompt,
+        contextMenu,
+        sortMenuOpen,
+        renamingPath,
+        startInlineRename,
+    ]);
 
     const getActiveFolderForCreation = (): string => {
         if (!selectedEntry) return '';
@@ -327,14 +412,6 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
                     setExpandedFolders((prev) => new Set(prev).add(prompt.parentPath));
                 }
                 setSelectedPath(created);
-            } else if (prompt.mode === 'rename') {
-                const renamed = await window.db.renameDocEntry(prompt.entry.relativePath, trimmed);
-                if (selectedPath === prompt.entry.relativePath) {
-                    setSelectedPath(renamed);
-                }
-                if (clipboardPath === prompt.entry.relativePath) {
-                    setClipboardPath(renamed);
-                }
             }
             setPrompt(null);
             await refreshEntries();
@@ -350,6 +427,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
             await window.db.deleteDocEntry(entry.relativePath);
             if (selectedPath === entry.relativePath || selectedPath?.startsWith(`${entry.relativePath}/`)) {
                 setSelectedPath(null);
+                setFocusedPath(null);
             }
             if (clipboardPath === entry.relativePath) {
                 setClipboardPath(null);
@@ -403,12 +481,14 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
         const isDatabase = entry.kind === 'database';
         const isOpen = isFolder && expandedFolders.has(entry.relativePath);
         const isSelected = selectedPath === entry.relativePath;
+        const isFocused = focusedPath === entry.relativePath;
         const isDropTarget = isFolder && dragOverFolder === entry.relativePath;
         const isImage = !isFolder && IMAGE_EXTS.has(entry.extension);
 
         return (
             <div key={entry.relativePath}>
                 <div
+                    data-tree-path={entry.relativePath}
                     draggable
                     onDragStart={(e) => {
                         e.stopPropagation();
@@ -436,14 +516,17 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
                         e.stopPropagation();
                         handleDropIntoFolder(entry.relativePath);
                     }}
+                    onMouseEnter={() => setFocusedPath(entry.relativePath)}
                     onClick={(e) => {
                         e.stopPropagation();
+                        setFocusedPath(entry.relativePath);
                         setSelectedPath(entry.relativePath);
                         if (isFolder) toggleFolder(entry.relativePath);
                     }}
                     onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
+                        setFocusedPath(entry.relativePath);
                         setSelectedPath(entry.relativePath);
                         setContextMenu({ x: e.clientX, y: e.clientY, entry });
                     }}
@@ -452,7 +535,9 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
                         ? 'bg-sky-500/20 text-sky-200 ring-1 ring-inset ring-sky-400'
                         : isSelected
                             ? 'bg-white/10 text-white'
-                            : 'text-neutral-300 hover:bg-white/[0.06] hover:text-white'
+                            : isFocused
+                                ? 'bg-white/[0.07] text-white'
+                                : 'text-neutral-300 hover:bg-white/[0.06] hover:text-white'
                         }`}
                 >
                     {isFolder ? (
@@ -595,6 +680,8 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
                 )}
 
                 <div
+                    ref={treeContainerRef}
+                    tabIndex={0}
                     onDragOver={(e) => {
                         e.preventDefault();
                         setDragOverFolder('');
@@ -607,7 +694,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
                         e.preventDefault();
                         setContextMenu({ x: e.clientX, y: e.clientY, entry: null });
                     }}
-                    className={`flex-1 space-y-0.5 overflow-y-auto p-1.5 ${dragOverFolder === '' && draggedPath ? 'ring-1 ring-inset ring-sky-400/50' : ''
+                    className={`flex-1 space-y-0.5 overflow-y-auto p-1.5 outline-none ${dragOverFolder === '' && draggedPath ? 'ring-1 ring-inset ring-sky-400/50' : ''
                         }`}
                 >
                     {tree.length === 0 ? (
