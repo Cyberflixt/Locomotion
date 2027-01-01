@@ -32,21 +32,26 @@ class ImageWidget extends WidgetType {
     constructor(
         readonly src: string,
         readonly alt: string,
-        readonly resolveMediaUrl: (rawPath: string) => Promise<string | null>
+        readonly resolveMediaUrl: (rawPath: string) => Promise<string | null>,
+        readonly inline = false
     ) {
         super();
     }
 
     eq(other: ImageWidget) {
-        return this.src === other.src && this.alt === other.alt;
+        return (
+            this.src === other.src &&
+            this.alt === other.alt &&
+            this.inline === other.inline
+        );
     }
 
     toDOM() {
-        const wrap = document.createElement('div');
-        wrap.className = 'cm-lp-image-wrap';
+        const wrap = document.createElement(this.inline ? 'span' : 'div');
+        wrap.className = this.inline ? 'cm-lp-image-inline-wrap' : 'cm-lp-image-wrap';
         const img = document.createElement('img');
         img.alt = this.alt || this.src;
-        img.className = 'cm-lp-image';
+        img.className = this.inline ? 'cm-lp-image-inline' : 'cm-lp-image';
         wrap.appendChild(img);
 
         this.resolveMediaUrl(this.src).then((url) => {
@@ -267,9 +272,12 @@ function buildBlockDecorations(
 }
 
 const INLINE_RE =
-    /(\[[^\]]+\]\([^)]+\)|\[\[[^\]]+\]\]|<mark\b[^>]*style="background-color:\s*([^";]+)[^"]*"[^>]*>([\s\S]*?)<\/mark>|<span\b[^>]*style="color:\s*([^";]+)[^"]*"[^>]*>([\s\S]*?)<\/span>|<u>([\s\S]*?)<\/u>|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/gi;
+    /(!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|\[\[[^\]]+\]\]|<mark\b[^>]*style="background-color:\s*([^";]+)[^"]*"[^>]*>([\s\S]*?)<\/mark>|<span\b[^>]*style="color:\s*([^";]+)[^"]*"[^>]*>([\s\S]*?)<\/span>|<u>([\s\S]*?)<\/u>|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/gi;
 
-function buildInlineDecorations(view: EditorView): DecorationSet {
+function buildInlineDecorations(
+    view: EditorView,
+    callbacks: LivePreviewCallbacks
+): DecorationSet {
     const { state } = view;
     const decos: Array<{ from: number; to: number; value: Decoration }> = [];
     const hide = Decoration.replace({});
@@ -279,6 +287,13 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
         while (pos <= to) {
             const line = state.doc.lineAt(pos);
             const text = line.text;
+
+            // Standalone image lines are handled as block widgets in buildBlockDecorations
+            if (/^!\[([^\]]*)\]\(([^)]+)\)$/.test(text.trim())) {
+                if (line.to >= to) break;
+                pos = line.to + 1;
+                continue;
+            }
 
             // Headings (#, ##, ###)
             const hMatch = /^(#{1,3})(\s+)/.exec(text);
@@ -303,6 +318,25 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
                 const tFrom = line.from + m.index;
                 const tTo = tFrom + raw.length;
                 const reveal = selectionTouches(state, tFrom, tTo);
+
+                const imgMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(raw);
+                if (imgMatch) {
+                    if (!reveal) {
+                        decos.push({
+                            from: tFrom,
+                            to: tTo,
+                            value: Decoration.replace({
+                                widget: new ImageWidget(
+                                    imgMatch[2].trim(),
+                                    imgMatch[1],
+                                    callbacks.resolveMediaUrl,
+                                    true
+                                ),
+                            }),
+                        });
+                    }
+                    continue;
+                }
 
                 const mdLink = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(raw);
                 const wikiLink = /^\[\[([^\]]+)\]\]$/.exec(raw);
@@ -427,7 +461,11 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
         }
     }
 
-    return Decoration.set(decos, true);
+    decos.sort((a, b) => a.from - b.from || a.to - b.to);
+    return Decoration.set(
+        decos.map((d) => d.value.range(d.from, d.to)),
+        false
+    );
 }
 
 const livePreviewTheme = EditorView.theme(
@@ -481,6 +519,19 @@ const livePreviewTheme = EditorView.theme(
             borderRadius: '0.5rem',
             border: '1px solid rgba(255,255,255,0.1)',
             objectFit: 'contain',
+        },
+        '.cm-lp-image-inline-wrap': {
+            display: 'inline-block',
+            verticalAlign: 'middle',
+            margin: '0 0.25rem',
+        },
+        '.cm-lp-image-inline': {
+            maxHeight: '6rem',
+            maxWidth: '14rem',
+            borderRadius: '0.375rem',
+            border: '1px solid rgba(255,255,255,0.1)',
+            objectFit: 'contain',
+            verticalAlign: 'middle',
         },
         '.cm-lp-codeblock': {
             margin: '0.6rem 0',
@@ -547,11 +598,11 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
         class {
             decorations: DecorationSet;
             constructor(view: EditorView) {
-                this.decorations = buildInlineDecorations(view);
+                this.decorations = buildInlineDecorations(view, callbacks); // Expected 1 arguments, but got 2.
             }
             update(update: ViewUpdate) {
                 if (update.docChanged || update.selectionSet || update.viewportChanged) {
-                    this.decorations = buildInlineDecorations(update.view);
+                    this.decorations = buildInlineDecorations(update.view, callbacks); // Expected 1 arguments, but got 2.
                 }
             }
         },
