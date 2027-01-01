@@ -120,8 +120,9 @@ function renderInlineMarkdown(
     text: string,
     onOpenLink: (target: string) => void
 ): React.ReactNode[] {
+    //const tokenRegex = /(\[[^\]]+\]\([^)]+\)|\[\[[^\]]+\]\]|<mark\b[^>]*>[\s\S]*?<\/mark>|<span\b[^>]*>[\s\S]*?<\/span>|<u>[\s\S]*?<\/u>|\*\*\*\*[^*]+\*\*\*\*|\*\*[^*]+\*\*|\*[^*]+\*)/g;
     const tokenRegex =
-        /(\[[^\]]+\]\([^)]+\)|\[\[[^\]]+\]\]|<mark\b[^>]*>[\s\S]*?<\/mark>|<span\b[^>]*>[\s\S]*?<\/span>|<u>[\s\S]*?<\/u>|\*\*\*\*[^*]+\*\*\*\*|\*\*[^*]+\*\*|\*[^*]+\*)/g;
+        /(\[[^\]]+\]\([^)]+\)|\[\[[^\]]+\]\]|<mark\b[^>]*>[\s\S]*?<\/mark>|<span\b[^>]*>[\s\S]*?<\/span>|<u>[\s\S]*?<\/u>|\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*]+\*)/g;
     const parts = text.split(tokenRegex).filter(Boolean);
 
     return parts.map((part, idx) => {
@@ -197,18 +198,18 @@ function renderInlineMarkdown(
             );
         }
 
-        if (part.startsWith('****') && part.endsWith('****') && part.length > 8) {
+        if (part.startsWith('***') && part.endsWith('***') && part.length > 6) {
             return (
                 <strong key={idx} className="font-bold text-white">
-                    {part.slice(4, -4)}
+                    <em className="italic">{part.slice(3, -3)}</em>
                 </strong>
             );
         }
         if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
             return (
-                <em key={idx} className="italic text-neutral-100">
+                <strong key={idx} className="font-bold text-white">
                     {part.slice(2, -2)}
-                </em>
+                </strong>
             );
         }
         if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
@@ -851,7 +852,7 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        wrapSelectionInLine(menu.lineIndex, menu.selStart, menu.selEnd, '****');
+                                        wrapSelectionInLine(menu.lineIndex, menu.selStart, menu.selEnd, '**');
                                         setMenu(null);
                                     }}
                                     className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 hover:bg-white/10"
@@ -862,7 +863,7 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        wrapSelectionInLine(menu.lineIndex, menu.selStart, menu.selEnd, '**');
+                                        wrapSelectionInLine(menu.lineIndex, menu.selStart, menu.selEnd, '*');
                                         setMenu(null);
                                     }}
                                     className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 hover:bg-white/10"
