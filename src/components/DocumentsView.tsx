@@ -85,6 +85,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
     const [sortMenuOpen, setSortMenuOpen] = useState(false);
     const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
     const [selectedPath, setSelectedPath] = useState<string | null>(null);
+    const [activeDocPath, setActiveDocPath] = useState<string | null>(null);
     const [clipboardPath, setClipboardPath] = useState<string | null>(null);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [prompt, setPrompt] = useState<PromptState>(null);
@@ -140,6 +141,9 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
                 if (selectedPath === entry.relativePath) {
                     setSelectedPath(renamed);
                 }
+                if (activeDocPath === entry.relativePath) {
+                    setActiveDocPath(renamed);
+                }
                 if (clipboardPath === entry.relativePath) {
                     setClipboardPath(renamed);
                 }
@@ -153,6 +157,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
 
     useEffect(() => {
         setSelectedPath(null);
+        setActiveDocPath(null);
         setFocusedPath(null);
         setClipboardPath(null);
         setExpandedFolders(new Set());
@@ -228,6 +233,14 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
         });
         return () => cancelAnimationFrame(id);
     }, [renamingPath]);
+
+    const activeDocEntry = useMemo(
+        () =>
+            entries.find(
+                (e) => e.relativePath === activeDocPath && e.kind !== 'folder'
+            ) ?? null,
+        [entries, activeDocPath]
+    );
 
     const tree = useMemo<TreeNode[]>(() => {
         const byParent = new Map<string, DocEntry[]>();
@@ -335,6 +348,8 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
                 setSelectedPath(focusedEntry.relativePath);
                 if (focusedEntry.kind === 'folder') {
                     toggleFolder(focusedEntry.relativePath);
+                } else {
+                    setActiveDocPath(focusedEntry.relativePath);
                 }
             }
         };
@@ -432,6 +447,12 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
             if (clipboardPath === entry.relativePath) {
                 setClipboardPath(null);
             }
+            if (
+                activeDocPath === entry.relativePath ||
+                activeDocPath?.startsWith(`${entry.relativePath}/`)
+            ) {
+                setActiveDocPath(null);
+            }
             await refreshEntries();
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Failed to delete');
@@ -521,7 +542,11 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
                         e.stopPropagation();
                         setFocusedPath(entry.relativePath);
                         setSelectedPath(entry.relativePath);
-                        if (isFolder) toggleFolder(entry.relativePath);
+                        if (isFolder) {
+                            toggleFolder(entry.relativePath);
+                        } else {
+                            setActiveDocPath(entry.relativePath);
+                        }
                     }}
                     onContextMenu={(e) => {
                         e.preventDefault();
@@ -739,13 +764,16 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
             </div>
 
             {/* Main editor / viewer */}
-            {selectedEntry && selectedEntry.kind === 'database' ? (
-                <DatabasePane entry={selectedEntry} />
-            ) : selectedEntry && selectedEntry.kind === 'file' ? (
+            {activeDocEntry && activeDocEntry.kind === 'database' ? (
+                <DatabasePane entry={activeDocEntry} />
+            ) : activeDocEntry && activeDocEntry.kind === 'file' ? (
                 <MarkdownEditorPane
-                    entry={selectedEntry}
+                    entry={activeDocEntry}
                     allEntries={entries}
-                    onOpenEntry={(rel) => setSelectedPath(rel)}
+                    onOpenEntry={(rel) => {
+                        setSelectedPath(rel);
+                        setActiveDocPath(rel);
+                    }}
                     onEntriesChanged={refreshEntries}
                 />
             ) : (

@@ -892,10 +892,10 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
 
                         <div className="pointer-events-none absolute inset-x-0 -bottom-5 z-10">
                             <div className="mx-auto w-full max-w-4xl px-6">
-                                <div className="pointer-events-auto relative ml-10 inline-flex items-center rounded-lg border border-white/15 bg-[#252a32]/95 px-3 py-1.5 shadow-lg backdrop-blur-sm focus-within:border-sky-400">
+                                <div className="pointer-events-auto relative ml-10 inline-flex items-center rounded-lg border/15 bg-[#252a32]/95 px-6 py-3 shadow-lg backdrop-blur-sm focus-within:border-sky-400">
                                     <span
                                         aria-hidden="true"
-                                        className="invisible whitespace-pre text-2xl font-semibold leading-tight"
+                                        className="invisible whitespace-pre text-3xl font-semibold leading-tight"
                                     >
                                         {doc.title || 'Untitled'}
                                     </span>
@@ -904,7 +904,7 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                                         onChange={(e) => scheduleSave({ ...doc, title: e.target.value })}
                                         placeholder="Untitled"
                                         aria-label="Document title"
-                                        className="absolute inset-0 w-full bg-transparent px-3 py-1.5 text-2xl font-semibold leading-tight text-white outline-none"
+                                        className="absolute inset-0 w-full bg-transparent px-6 py-3 text-3xl font-semibold leading-tight text-white outline-none"
                                     />
                                 </div>
                             </div>
@@ -917,7 +917,7 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                         )}
                     </div>
                 ) : (
-                    <div className="mx-auto w-full max-w-4xl px-6 pt-5">
+                    <div className="mx-auto w-full max-w-4xl px-6 pt-6">
                         <input
                             value={doc.title}
                             onChange={(e) => scheduleSave({ ...doc, title: e.target.value })}
