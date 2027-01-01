@@ -7,6 +7,42 @@ import type { ColumnDef, ColumnType, DatabaseFileData, EnumOption, ProjectInfo, 
 import { pathToFileURL } from 'url';
 
 const DB_EXT = '.db.json';
+const COMPOUND_EXTS = ['.db.json'];
+
+function splitEntryName(fileName: string, isFolder: boolean): { base: string; ext: string } {
+  if (isFolder) return { base: fileName, ext: '' };
+  const lower = fileName.toLowerCase();
+  for (const compound of COMPOUND_EXTS) {
+    if (lower.endsWith(compound)) {
+      return {
+        base: fileName.slice(0, fileName.length - compound.length),
+        ext: fileName.slice(fileName.length - compound.length),
+      };
+    }
+  }
+  const idx = fileName.lastIndexOf('.');
+  if (idx <= 0) return { base: fileName, ext: '' };
+  return {
+    base: fileName.slice(0, idx),
+    ext: fileName.slice(idx),
+  };
+}
+
+function nextAvailableCopyPath(destDir: string, sourceName: string, isFolder: boolean): string {
+  const { base, ext } = splitEntryName(sourceName, isFolder);
+  const match = /^(.*?)(?: \((\d+)\))$/.exec(base);
+  const rootBase = match ? match[1] : base;
+  let n = match ? Number(match[2]) + 1 : 1;
+
+  while (true) {
+    const candidate = `${rootBase} (${n})${ext}`;
+    const fullPath = path.join(destDir, candidate);
+    if (!fs.existsSync(fullPath)) {
+      return fullPath;
+    }
+    n += 1;
+  }
+}
 
 function createDefaultDatabaseData(): DatabaseFileData {
   const nameCol = 'col_name';
@@ -844,7 +880,10 @@ function registerIpc() {
       const destDir = resolveInsideProject(destFolderPath || '');
       fs.mkdirSync(destDir, { recursive: true });
 
-      const dest = nextAvailablePath(path.join(destDir, path.basename(src)));
+      if (!fs.existsSync(src)) return; // Copy source does not exist
+      
+      const isFolder = fs.statSync(src).isDirectory();
+      const dest = nextAvailableCopyPath(destDir, path.basename(src), isFolder);
       fs.cpSync(src, dest, { recursive: true });
       return toPosixRel(docsRoot, dest);
     }

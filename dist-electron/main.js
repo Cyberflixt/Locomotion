@@ -10,6 +10,41 @@ const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const url_1 = require("url");
 const DB_EXT = '.db.json';
+const COMPOUND_EXTS = ['.db.json'];
+function splitEntryName(fileName, isFolder) {
+    if (isFolder)
+        return { base: fileName, ext: '' };
+    const lower = fileName.toLowerCase();
+    for (const compound of COMPOUND_EXTS) {
+        if (lower.endsWith(compound)) {
+            return {
+                base: fileName.slice(0, fileName.length - compound.length),
+                ext: fileName.slice(fileName.length - compound.length),
+            };
+        }
+    }
+    const idx = fileName.lastIndexOf('.');
+    if (idx <= 0)
+        return { base: fileName, ext: '' };
+    return {
+        base: fileName.slice(0, idx),
+        ext: fileName.slice(idx),
+    };
+}
+function nextAvailableCopyPath(destDir, sourceName, isFolder) {
+    const { base, ext } = splitEntryName(sourceName, isFolder);
+    const match = /^(.*?)(?: \((\d+)\))$/.exec(base);
+    const rootBase = match ? match[1] : base;
+    let n = match ? Number(match[2]) + 1 : 1;
+    while (true) {
+        const candidate = `${rootBase} (${n})${ext}`;
+        const fullPath = path_1.default.join(destDir, candidate);
+        if (!fs_1.default.existsSync(fullPath)) {
+            return fullPath;
+        }
+        n += 1;
+    }
+}
 function createDefaultDatabaseData() {
     const nameCol = 'col_name';
     const doneCol = 'col_done';
@@ -651,7 +686,10 @@ function registerIpc() {
         const src = resolveInsideProject(sourceRelativePath);
         const destDir = resolveInsideProject(destFolderPath || '');
         fs_1.default.mkdirSync(destDir, { recursive: true });
-        const dest = nextAvailablePath(path_1.default.join(destDir, path_1.default.basename(src)));
+        if (!fs_1.default.existsSync(src))
+            return; // Copy source does not exist
+        const isFolder = fs_1.default.statSync(src).isDirectory();
+        const dest = nextAvailableCopyPath(destDir, path_1.default.basename(src), isFolder);
         fs_1.default.cpSync(src, dest, { recursive: true });
         return toPosixRel(docsRoot, dest);
     });

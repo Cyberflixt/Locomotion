@@ -38,7 +38,6 @@ type PromptState =
     | { mode: 'create-file'; parentPath: string; value: string }
     | { mode: 'create-folder'; parentPath: string; value: string }
     | { mode: 'create-database'; parentPath: string; value: string }
-    | { mode: 'rename'; entry: DocEntry; value: string }
     | null;
 
 interface ContextMenuState {
@@ -94,6 +93,11 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
     const [error, setError] = useState<string | null>(null);
     const [sidebarWidth, setSidebarWidth] = useState(256);
 
+    const [renamingPath, setRenamingPath] = useState<string | null>(null);
+    const [renameValue, setRenameValue] = useState('');
+    const renameInputRef = useRef<HTMLInputElement>(null);
+    const renameCancelledRef = useRef(false);
+
     const sortBtnRef = useRef<HTMLButtonElement>(null);
     const sortMenuRef = useRef<HTMLDivElement>(null);
     const contextMenuRef = useRef<HTMLDivElement>(null);
@@ -108,6 +112,41 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
             setError(err instanceof Error ? err.message : 'Failed to list documents');
         }
     }, []);
+
+    const startInlineRename = useCallback((entry: DocEntry) => {
+        renameCancelledRef.current = false;
+        setContextMenu(null);
+        setSelectedPath(entry.relativePath);
+        setRenamingPath(entry.relativePath);
+        setRenameValue(entry.name);
+    }, []);
+
+    const commitInlineRename = useCallback(
+        async (entry: DocEntry) => {
+            if (renameCancelledRef.current) {
+                renameCancelledRef.current = false;
+                setRenamingPath(null);
+                return;
+            }
+            const trimmed = renameValue.trim();
+            setRenamingPath(null);
+            if (!trimmed || trimmed === entry.name) return;
+
+            try {
+                const renamed = await window.db.renameDocEntry(entry.relativePath, trimmed);
+                if (selectedPath === entry.relativePath) {
+                    setSelectedPath(renamed);
+                }
+                if (clipboardPath === entry.relativePath) {
+                    setClipboardPath(renamed);
+                }
+                await refreshEntries();
+            } catch (err) {
+                setError(err instanceof Error ? err.message : 'Failed to rename');
+            }
+        },
+        [renameValue, selectedPath, clipboardPath, refreshEntries]
+    );
 
     useEffect(() => {
         setSelectedPath(null);
@@ -172,6 +211,20 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
         };
     }, [sortMenuOpen, contextMenu]);
 
+    useEffect(() => {
+        if (!renamingPath) return;
+        const id = requestAnimationFrame(() => {
+            const input = renameInputRef.current;
+            if (!input) return;
+            input.focus();
+            const lower = input.value.toLowerCase();
+            const compound = ['.db.json'].find((ext) => lower.endsWith(ext));
+            const dotIdx = compound ? input.value.length - compound.length : input.value.lastIndexOf('.');
+            input.setSelectionRange(0, dotIdx > 0 ? dotIdx : input.value.length);
+        });
+        return () => cancelAnimationFrame(id);
+    }, [renamingPath]);
+
     const tree = useMemo<TreeNode[]>(() => {
         const byParent = new Map<string, DocEntry[]>();
         for (const entry of entries) {
@@ -196,6 +249,25 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
         () => entries.find((e) => e.relativePath === selectedPath) ?? null,
         [entries, selectedPath]
     );
+
+    useEffect(() => {
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key !== 'F2') return;
+            const active = document.activeElement;
+            if (
+                active instanceof HTMLInputElement ||
+                active instanceof HTMLTextAreaElement ||
+                (active instanceof HTMLElement && active.isContentEditable)
+            ) {
+                return;
+            }
+            if (!selectedEntry || prompt || renamingPath) return;
+            e.preventDefault();
+            startInlineRename(selectedEntry);
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [selectedEntry, prompt, renamingPath, startInlineRename]);
 
     const getActiveFolderForCreation = (): string => {
         if (!selectedEntry) return '';
@@ -399,7 +471,32 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
                     ) : (
                         <FileText className="ml-4 h-3.5 w-3.5 shrink-0 text-neutral-400" />
                     )}
-                    <span className="truncate">{entry.name}</span>
+
+                    {renamingPath === entry.relativePath ? (
+                        <input
+                            ref={renameInputRef}
+                            value={renameValue}
+                            onClick={(e) => e.stopPropagation()}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onChange={(e) => setRenameValue(e.target.value)}
+                            onBlur={() => commitInlineRename(entry)}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    commitInlineRename(entry);
+                                } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    renameCancelledRef.current = true;
+                                    setRenamingPath(null);
+                                }
+                            }}
+                            className="min-w-0 flex-1 rounded border border-sky-400 bg-[#111] px-1.5 py-0.5 text-[13px] text-white outline-none"
+                        />
+                    ) : (
+                        <span className="truncate">{entry.name}</span>
+                    )}
                 </div>
 
                 {isFolder && isOpen && children.length > 0 && (
@@ -664,11 +761,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
                             <>
                                 <button
                                     type="button"
-                                    onClick={() => {
-                                        const target = contextMenu.entry!;
-                                        setContextMenu(null);
-                                        setPrompt({ mode: 'rename', entry: target, value: target.name });
-                                    }}
+                                    onClick={() => startInlineRename(contextMenu.entry!)}
                                     className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-neutral-200 hover:bg-white/10"
                                 >
                                     <Pencil className="h-3.5 w-3.5" />
