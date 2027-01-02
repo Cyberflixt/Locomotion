@@ -6,6 +6,10 @@ export type DateShowMode = 'target' | 'remaining';
 
 export type DateFormatMode = 'local' | 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY/MM/DD';
 
+export type DropIntent = 'above' | 'inside' | 'below';
+
+export type ProgressScopeMode = 'children' | 'descendants';
+
 export interface DatabaseFileData {
   columns: ColumnDef[];
   enumOptions: EnumOption[];
@@ -31,12 +35,14 @@ export interface DocEntry {
 }
 
 export interface ColumnConfig {
-  sourceColumnId?: string;
-  displayMode?: ProgressDisplayMode;
-  startColor?: string;
-  endColor?: string;
-  dateShow?: DateShowMode;
-  dateFormat?: DateFormatMode;
+    sourceColumnId?: string;
+    progressScope?: ProgressScopeMode;
+    displayMode?: ProgressDisplayMode;
+    startColor?: string;
+    endColor?: string;
+    dateShow?: DateShowMode;
+    dateFormat?: DateFormatMode;
+    leafOnlyCheckbox?: boolean;
 }
 
 export interface ColumnDef {
@@ -79,8 +85,6 @@ export interface DatabaseSnapshot {
   enumOptions: EnumOption[];
   rows: RowRecord[];
 }
-
-export type DropIntent = 'above' | 'inside' | 'below';
 
 export interface DbApi {
   getSnapshot: () => Promise<DatabaseSnapshot>;

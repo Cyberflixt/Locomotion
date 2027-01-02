@@ -27,6 +27,10 @@ interface FlatRow {
     hasChildren: boolean;
 }
 
+function isCellChecked(val: unknown): boolean {
+    return val === true || val === 1 || val === 'true' || val === '1';
+}
+
 export const TableView: React.FC<TableViewProps> = ({
     columns,
     enumOptions,
@@ -66,6 +70,74 @@ export const TableView: React.FC<TableViewProps> = ({
         [columns]
     );
 
+    const flatRows = useMemo(() => {
+        const out: FlatRow[] = [];
+        const walk = (parentId: string | null, depth: number) => {
+            const list = childrenMap.get(parentId) ?? [];
+            for (const row of list) {
+                const kids = childrenMap.get(row.id) ?? [];
+                out.push({ row, depth, hasChildren: kids.length > 0 });
+                if (row.is_open === 1 && kids.length > 0) {
+                    walk(row.id, depth + 1);
+                }
+            }
+        };
+        walk(null, 0);
+        return out;
+    }, [childrenMap]);
+
+    const checkboxTreeByCol = useMemo(() => {
+        const result: Record<
+            string,
+            {
+                lockedRowIds: Set<string>;
+                effectiveCheckedByRowId: Map<string, boolean>;
+            }
+        > = {};
+
+        for (const col of checkboxColumns) {
+            const cfg = parseColumnConfig(col.config);
+            if (!cfg.leafOnlyCheckbox) continue;
+
+            const lockedRowIds = new Set<string>();
+            const effectiveCheckedByRowId = new Map<string, boolean>();
+            const visiting = new Set<string>();
+
+            const resolveRow = (row: RowRecord): boolean => {
+                if (effectiveCheckedByRowId.has(row.id)) {
+                    return effectiveCheckedByRowId.get(row.id)!;
+                }
+                const kids = childrenMap.get(row.id) ?? [];
+                if (kids.length === 0) {
+                    const checked = isCellChecked(row.cells?.[col.id]);
+                    effectiveCheckedByRowId.set(row.id, checked);
+                    return checked;
+                }
+
+                lockedRowIds.add(row.id);
+                if (visiting.has(row.id)) {
+                    const fallback = isCellChecked(row.cells?.[col.id]);
+                    effectiveCheckedByRowId.set(row.id, fallback);
+                    return fallback;
+                }
+
+                visiting.add(row.id);
+                const allChecked = kids.every((kid) => resolveRow(kid));
+                visiting.delete(row.id);
+                effectiveCheckedByRowId.set(row.id, allChecked);
+                return allChecked;
+            };
+
+            for (const row of rows) {
+                resolveRow(row);
+            }
+
+            result[col.id] = { lockedRowIds, effectiveCheckedByRowId };
+        }
+
+        return result;
+    }, [checkboxColumns, childrenMap, rows]);
+
     const progressByRow = useMemo(() => {
         const result: Record<string, Record<string, { checked: number; total: number } | null>> = {};
         if (progressColumns.length === 0) return result;
@@ -84,39 +156,67 @@ export const TableView: React.FC<TableViewProps> = ({
 
         for (const row of rows) {
             const descendants = getDescendants(row.id);
+            const directChildren = childrenMap.get(row.id) ?? [];
             const perCol: Record<string, { checked: number; total: number } | null> = {};
 
             for (const pCol of progressColumns) {
                 const cfg = parseColumnConfig(pCol.config);
                 const sourceId = cfg.sourceColumnId ?? checkboxColumns[0]?.id;
-                if (!sourceId || descendants.length === 0) {
+                const scopeRows = cfg.progressScope === 'children' ? directChildren : descendants;
+                if (!sourceId || scopeRows.length === 0) {
                     perCol[pCol.id] = null;
                     continue;
                 }
-                const checked = descendants.filter((d) => d.cells[sourceId] === '1').length;
-                perCol[pCol.id] = { checked, total: descendants.length };
+                const treeState = checkboxTreeByCol[sourceId];
+                const checked = scopeRows.filter((d) =>
+                    treeState
+                        ? (treeState.effectiveCheckedByRowId.get(d.id) ?? false)
+                        : isCellChecked(d.cells[sourceId])
+                ).length;
+                perCol[pCol.id] = { checked, total: scopeRows.length };
             }
             result[row.id] = perCol;
         }
 
         return result;
-    }, [rows, childrenMap, progressColumns, checkboxColumns]);
+    }, [rows, childrenMap, progressColumns, checkboxColumns, checkboxTreeByCol]);
 
-    const flatRows = useMemo(() => {
-        const out: FlatRow[] = [];
-        const walk = (parentId: string | null, depth: number) => {
-            const list = childrenMap.get(parentId) ?? [];
-            for (const row of list) {
-                const kids = childrenMap.get(row.id) ?? [];
-                out.push({ row, depth, hasChildren: kids.length > 0 });
-                if (row.is_open === 1 && kids.length > 0) {
-                    walk(row.id, depth + 1);
+    const lockedCheckboxColsByRow = useMemo(() => {
+        const map: Record<string, Set<string>> = {};
+        for (const [colId, state] of Object.entries(checkboxTreeByCol)) {
+            for (const rowId of state.lockedRowIds) {
+                if (!map[rowId]) map[rowId] = new Set();
+                map[rowId].add(colId);
+            }
+        }
+        return map;
+    }, [checkboxTreeByCol]);
+
+    const getEffectiveRow = (row: RowRecord): RowRecord => {
+        let cells: Record<string, string | null> | null = null;
+
+        for (const [colId, state] of Object.entries(checkboxTreeByCol)) {
+            if (!state.lockedRowIds.has(row.id)) continue;
+            const computedVal = state.effectiveCheckedByRowId.get(row.id) ? '1' : null;
+            if ((row.cells[colId] ?? null) !== computedVal) {
+                if (!cells) cells = { ...row.cells };
+                if (computedVal === null) {
+                    delete cells[colId];
+                } else {
+                    cells[colId] = computedVal;
                 }
             }
-        };
-        walk(null, 0);
-        return out;
-    }, [childrenMap]);
+        }
+
+        if (!cells) return row;
+
+        const cleaned: Record<string, string> = {};
+        for (const [k, v] of Object.entries(cells)) {
+            if (typeof v === 'string') cleaned[k] = v;
+        }
+
+        return { ...row, cells: cleaned };
+    };
 
     const handleColumnDragEnd = async (event: DragEndEvent) => {
         const { active, over } = event;
@@ -228,51 +328,55 @@ export const TableView: React.FC<TableViewProps> = ({
                         </DndContext>
                     </thead>
                     <tbody>
-                        {flatRows.map(({ row, depth, hasChildren }) => (
-                            <RowItem
-                                key={row.id}
-                                row={row}
-                                depth={depth}
-                                hasChildren={hasChildren}
-                                columns={columns}
-                                enumOptions={enumOptions}
-                                progressMap={progressByRow[row.id]}
-                                isSelected={selectedIds.has(row.id)}
-                                dropTarget={dropTarget}
-                                onToggleSelect={toggleSelect}
-                                onToggleOpen={async (id, nextOpen) => {
-                                    await api.toggleRowOpen(id, nextOpen);
-                                    await onRefresh();
-                                }}
-                                onCreateSubitem={async (parentId) => {
-                                    await api.createRow(parentId);
-                                    await onRefresh();
-                                }}
-                                onSetCell={async (rowId, columnId, value) => {
-                                    await api.setCell(rowId, columnId, value);
-                                    await onRefresh();
-                                }}
-                                onRowDragStart={(e, rowId) => {
-                                    setDraggedRowId(rowId);
-                                    e.dataTransfer.setData('text/plain', rowId);
-                                }}
-                                onRowDragOver={handleRowDragOver}
-                                onRowDrop={handleRowDrop}
-                                onCreateEnumOption={async (columnId, label, color) => {
-                                    const created = await api.createEnumOption(columnId, label, color);
-                                    await onRefresh();
-                                    return created;
-                                }}
-                                onUpdateEnumOption={async (id, patch) => {
-                                    await api.updateEnumOption(id, patch);
-                                    await onRefresh();
-                                }}
-                                onReorderEnumOptions={async (columnId, orderedIds) => {
-                                    await api.reorderEnumOptions(columnId, orderedIds);
-                                    await onRefresh();
-                                }}
-                            />
-                        ))}
+                        {flatRows.map(({ row, depth, hasChildren }) => {
+                            const lockedCols = lockedCheckboxColsByRow[row.id];
+                            return (
+                                <RowItem
+                                    key={row.id}
+                                    row={getEffectiveRow(row)}
+                                    depth={depth}
+                                    hasChildren={hasChildren}
+                                    columns={columns}
+                                    enumOptions={enumOptions}
+                                    progressMap={progressByRow[row.id]}
+                                    isSelected={selectedIds.has(row.id)}
+                                    dropTarget={dropTarget}
+                                    onToggleSelect={toggleSelect}
+                                    onToggleOpen={async (id, nextOpen) => {
+                                        await api.toggleRowOpen(id, nextOpen);
+                                        await onRefresh();
+                                    }}
+                                    onCreateSubitem={async (parentId) => {
+                                        await api.createRow(parentId);
+                                        await onRefresh();
+                                    }}
+                                    onSetCell={async (rowId, columnId, value) => {
+                                        if (lockedCols?.has(columnId)) return;
+                                        await api.setCell(rowId, columnId, value);
+                                        await onRefresh();
+                                    }}
+                                    onRowDragStart={(e, rowId) => {
+                                        setDraggedRowId(rowId);
+                                        e.dataTransfer.setData('text/plain', rowId);
+                                    }}
+                                    onRowDragOver={handleRowDragOver}
+                                    onRowDrop={handleRowDrop}
+                                    onCreateEnumOption={async (columnId, label, color) => {
+                                        const created = await api.createEnumOption(columnId, label, color);
+                                        await onRefresh();
+                                        return created;
+                                    }}
+                                    onUpdateEnumOption={async (id, patch) => {
+                                        await api.updateEnumOption(id, patch);
+                                        await onRefresh();
+                                    }}
+                                    onReorderEnumOptions={async (columnId, orderedIds) => {
+                                        await api.reorderEnumOptions(columnId, orderedIds);
+                                        await onRefresh();
+                                    }}
+                                />
+                            );
+                        })}
                     </tbody>
                 </table>
             </div>

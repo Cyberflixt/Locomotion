@@ -10,9 +10,63 @@ import type {
     RowRecord,
 } from '../types';
 import { TableView } from './TableView';
+import { parseColumnConfig } from './ColumnHeader';
 
 interface DatabasePaneProps {
     entry: DocEntry;
+}
+
+export function isCellChecked(val: unknown): boolean {
+    return val === true || val === 1 || val === 'true' || val === '1';
+}
+
+export function computeCheckboxTreeState(
+    rows: RowRecord[],
+    columnId: string
+): {
+    hasChildrenByRowId: Map<string, boolean>;
+    effectiveCheckedByRowId: Map<string, boolean>;
+} {
+    const childrenByParent = new Map<string | null, RowRecord[]>();
+    for (const row of rows) {
+        const key = row.parent_id ?? null;
+        const list = childrenByParent.get(key) ?? [];
+        list.push(row);
+        childrenByParent.set(key, list);
+    }
+
+    const hasChildrenByRowId = new Map<string, boolean>();
+    const effectiveCheckedByRowId = new Map<string, boolean>();
+    const visiting = new Set<string>();
+
+    const resolveRow = (row: RowRecord): boolean => {
+        if (effectiveCheckedByRowId.has(row.id)) {
+            return effectiveCheckedByRowId.get(row.id)!;
+        }
+        if (visiting.has(row.id)) {
+            // Cycle guard
+            return isCellChecked(row.cells?.[columnId]);
+        }
+
+        visiting.add(row.id);
+        const kids = childrenByParent.get(row.id) ?? [];
+        const hasKids = kids.length > 0;
+        hasChildrenByRowId.set(row.id, hasKids);
+
+        const checked = hasKids
+            ? kids.every((kid) => resolveRow(kid))
+            : isCellChecked(row.cells?.[columnId]);
+
+        visiting.delete(row.id);
+        effectiveCheckedByRowId.set(row.id, checked);
+        return checked;
+    };
+
+    for (const row of rows) {
+        resolveRow(row);
+    }
+
+    return { hasChildrenByRowId, effectiveCheckedByRowId };
 }
 
 function makeId(prefix: string) {
@@ -183,6 +237,17 @@ export const DatabasePane: React.FC<DatabasePaneProps> = ({ entry }) => {
                 }));
             },
             setCell: async (rowId, columnId, value) => {
+                const current = dataRef.current;
+                if (current) {
+                    const col = current.columns.find((c) => c.id === columnId);
+                    const isLeafOnlyCheckbox =
+                        col?.type === 'checkbox' &&
+                        Boolean(parseColumnConfig(col.config).leafOnlyCheckbox);
+                    const hasChildren = current.rows.some((r) => r.parent_id === rowId);
+                    if (isLeafOnlyCheckbox && hasChildren) {
+                        return;
+                    }
+                }
                 await commit((prev) => ({
                     ...prev,
                     rows: prev.rows.map((r) => {

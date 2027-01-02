@@ -10,6 +10,7 @@ import type {
     DateFormatMode,
     DateShowMode,
     ProgressDisplayMode,
+    ProgressScopeMode,
 } from '../types';
 
 export const DEFAULT_PROGRESS_START = '#ef4444';
@@ -126,6 +127,8 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
     const activeEndColor = parsedConfig.endColor ?? DEFAULT_PROGRESS_END;
     const activeDateShow: DateShowMode = parsedConfig.dateShow ?? DEFAULT_DATE_SHOW;
     const activeDateFormat: DateFormatMode = parsedConfig.dateFormat ?? DEFAULT_DATE_FORMAT;
+    const leafOnlyCheckbox = Boolean(parsedConfig.leafOnlyCheckbox);
+    const activeProgressScope: ProgressScopeMode = parsedConfig.progressScope ?? 'descendants';
 
     const commitName = async () => {
         const trimmed = draftName.trim();
@@ -191,21 +194,26 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
                                     type="button"
                                     onClick={async () => {
                                         const nextConfig: ColumnConfig | null =
-                                            item.type === 'progress'
-                                                ? {
-                                                    sourceColumnId: activeSourceId || undefined,
-                                                    displayMode: activeDisplayMode,
-                                                    startColor: activeStartColor,
-                                                    endColor: activeEndColor,
-                                                }
-                                                : item.type === 'date'
+                                            item.type === 'checkbox'
+                                                ? { leafOnlyCheckbox: false }
+                                                : item.type === 'progress'
                                                     ? {
-                                                        dateShow: activeDateShow,
-                                                        dateFormat: activeDateFormat,
+                                                        sourceColumnId: activeSourceId || undefined,
+                                                        progressScope: activeProgressScope,
+                                                        displayMode: activeDisplayMode,
+                                                        startColor: activeStartColor,
+                                                        endColor: activeEndColor,
                                                     }
-                                                    : null;
+                                                    : item.type === 'date'
+                                                        ? {
+                                                            dateShow: activeDateShow,
+                                                            dateFormat: activeDateFormat,
+                                                        }
+                                                        : null;
                                         await onUpdate({ type: item.type, config: nextConfig });
-                                        if (item.type !== 'progress') setMenuOpen(false);
+                                        if (item.type !== 'progress' && item.type !== 'checkbox') {
+                                            setMenuOpen(false);
+                                        }
                                     }}
                                     className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs ${column.type === item.type
                                         ? 'bg-sky-500/20 text-sky-300'
@@ -276,6 +284,32 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
                             </div>
                         )}
 
+                        {column.type === 'checkbox' && (
+                            <div className="mt-2.5 space-y-2 border-t border-white/10 pt-2.5">
+                                <label className="flex cursor-pointer items-start gap-2 rounded px-1 py-1 text-xs text-neutral-200 hover:bg-white/5">
+                                    <input
+                                        type="checkbox"
+                                        checked={leafOnlyCheckbox}
+                                        onChange={(e) =>
+                                            onUpdate({
+                                                config: {
+                                                    ...parsedConfig,
+                                                    leafOnlyCheckbox: e.target.checked,
+                                                },
+                                            })
+                                        }
+                                        className="mt-0.5 h-3.5 w-3.5 rounded border-white/20 bg-[#191b1f] accent-sky-500"
+                                    />
+                                    <span>
+                                        <span className="block font-medium">Leaf-only editing</span>
+                                        <span className="block text-[11px] text-neutral-400">
+                                            Parent rows auto-check when all children are checked
+                                        </span>
+                                    </span>
+                                </label>
+                            </div>
+                        )}
+
                         {column.type === 'progress' && (
                             <div className="mt-2.5 space-y-2 border-t border-white/10 pt-2.5">
                                 <div>
@@ -302,6 +336,39 @@ export const ColumnHeader: React.FC<ColumnHeaderProps> = ({
                                             </option>
                                         ))}
                                     </select>
+                                </div>
+
+                                <div>
+                                    <div className="mb-1 text-[11px] text-neutral-400">Roll-up scope</div>
+                                    <div className="grid grid-cols-2 gap-1">
+                                        {(
+                                            [
+                                                ['children', 'Children'],
+                                                ['descendants', 'Descendant'],
+                                            ] as Array<[ProgressScopeMode, string]>
+                                        ).map(([scope, label]) => (
+                                            <button
+                                                key={scope}
+                                                type="button"
+                                                onClick={() =>
+                                                    onUpdate({
+                                                        config: {
+                                                            ...parsedConfig,
+                                                            sourceColumnId: activeSourceId || undefined,
+                                                            progressScope: scope,
+                                                            displayMode: activeDisplayMode,
+                                                        },
+                                                    })
+                                                }
+                                                className={`rounded px-1.5 py-1 text-[11px] ${activeProgressScope === scope
+                                                    ? 'bg-sky-500/25 text-sky-300 ring-1 ring-sky-400/50'
+                                                    : 'bg-[#191b1f] text-neutral-300 hover:bg-white/10'
+                                                    }`}
+                                            >
+                                                {label}
+                                            </button>
+                                        ))}
+                                    </div>
                                 </div>
 
                                 <div>
