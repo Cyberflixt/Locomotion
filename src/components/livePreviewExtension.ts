@@ -647,9 +647,9 @@ const livePreviewTheme = EditorView.theme(
         '.cm-selectionBackground': {
             backgroundColor: 'rgba(56, 189, 248, 0.25) !important',
         },
-        //'.cm-lp-h1': { fontSize: '1.65rem', fontWeight: '700', color: '#fff', lineHeight: '2.25rem' },
-        //'.cm-lp-h2': { fontSize: '1.35rem', fontWeight: '600', color: '#fff', lineHeight: '1.9rem' },
-        //'.cm-lp-h3': { fontSize: '1.15rem', fontWeight: '600', color: '#fff', lineHeight: '1.65rem' },
+        '.cm-lp-h1': { fontSize: '1.65rem', fontWeight: '700', color: '#fff', lineHeight: '2.25rem' },
+        '.cm-lp-h2': { fontSize: '1.35rem', fontWeight: '600', color: '#fff', lineHeight: '1.9rem' },
+        '.cm-lp-h3': { fontSize: '1.15rem', fontWeight: '600', color: '#fff', lineHeight: '1.65rem' },
         '.cm-lp-bold': { fontWeight: '700', color: '#fff' },
         '.cm-lp-italic': { fontStyle: 'italic' },
         '.cm-lp-underline': { textDecoration: 'underline' },
@@ -963,6 +963,23 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
         },
     });
 
+    const resolveDownEntryAnchor = (
+        state: EditorState,
+        head: number,
+        line: ReturnType<EditorState['doc']['lineAt']>,
+        targetBlock: { from: number; to: number },
+        codeBlockRanges: Array<{ from: number; to: number }>
+    ): number => {
+        const isCodeBlock = codeBlockRanges.some(
+            (r) => r.from === targetBlock.from && r.to === targetBlock.to
+        );
+        if (!isCodeBlock) return targetBlock.from;
+
+        const firstLine = state.doc.lineAt(targetBlock.from);
+        const colOffset = Math.max(0, head - line.from);
+        return firstLine.from + Math.min(colOffset, firstLine.length);
+    };
+
     const enterBlockOnArrowKey = Prec.high(
         keymap.of([
             {
@@ -972,20 +989,65 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
                     const main = state.selection.main;
                     if (!main.empty) return false;
 
-                    const line = state.doc.lineAt(main.head);
+                    const head = main.head;
+                    const line = state.doc.lineAt(head);
                     if (line.number >= state.doc.lines) return false;
 
+                    const imageRanges = collectImageRanges(state);
+                    const codeBlockRanges = collectCodeBlockRanges(state);
+                    const targets = [...imageRanges, ...codeBlockRanges];
+
+                    // Already inside a block: let CM6 step through every (wrapped) line normally.
+                    const currentBlock = targets.find((r) => head >= r.from && head <= r.to);
+                    if (currentBlock) {
+                        const nextLine = state.doc.line(line.number + 1);
+                        const isClosingFence = line.to === currentBlock.to;
+                        const nextBlock = targets.find(
+                            (r) =>
+                                r.from !== currentBlock.from &&
+                                nextLine.from >= r.from &&
+                                nextLine.from <= r.to
+                        );
+                        // Adjacent code blocks: step cleanly into the next block's opening fence.
+                        if (isClosingFence && nextBlock) {
+                            const anchor = resolveDownEntryAnchor(
+                                state,
+                                head,
+                                line,
+                                nextBlock,
+                                codeBlockRanges
+                            );
+                            const scroller = view.dom.closest('.overflow-y-auto') as HTMLElement | null;
+                            const beforeTop = scroller?.scrollTop ?? null;
+                            guardingSelection = true;
+                            try {
+                                view.dispatch({
+                                    selection: { anchor },
+                                    scrollIntoView: false,
+                                    userEvent: 'select.byKeyboard',
+                                });
+                                view.focus();
+                                if (scroller && beforeTop !== null) scroller.scrollTop = beforeTop;
+                            } finally {
+                                queueMicrotask(() => {
+                                    guardingSelection = false;
+                                });
+                            }
+                            return true;
+                        }
+                        return false;
+                    }
+
                     const nextLine = state.doc.line(line.number + 1);
-                    const targets = [
-                        ...collectImageRanges(state),
-                        ...collectCodeBlockRanges(state),
-                    ];
                     const targetBlock = targets.find(
-                        (r) => nextLine.from >= r.from && nextLine.from <= r.to
+                        (r) =>
+                            !selectionTouches(state, r.from, r.to) &&
+                            nextLine.from >= r.from &&
+                            nextLine.from <= r.to
                     );
                     if (!targetBlock) return false;
 
-                    const curCoords = view.coordsAtPos(main.head);
+                    const curCoords = view.coordsAtPos(head);
                     const lineEndCoords = view.coordsAtPos(line.to);
                     if (
                         curCoords &&
@@ -995,13 +1057,20 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
                         return false;
                     }
 
+                    const anchor = resolveDownEntryAnchor(
+                        state,
+                        head,
+                        line,
+                        targetBlock,
+                        codeBlockRanges
+                    );
                     const scroller = view.dom.closest('.overflow-y-auto') as HTMLElement | null;
                     const beforeTop = scroller?.scrollTop ?? null;
 
                     guardingSelection = true;
                     try {
                         view.dispatch({
-                            selection: { anchor: targetBlock.from },
+                            selection: { anchor },
                             scrollIntoView: false,
                             userEvent: 'select.byKeyboard',
                         });
@@ -1024,14 +1093,50 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
                     const main = state.selection.main;
                     if (!main.empty) return false;
 
-                    const line = state.doc.lineAt(main.head);
+                    const head = main.head;
+                    const line = state.doc.lineAt(head);
                     if (line.number <= 1) return false;
 
-                    const prevLine = state.doc.line(line.number - 1);
                     const targets = [
                         ...collectImageRanges(state),
                         ...collectCodeBlockRanges(state),
                     ];
+
+                    const currentBlock = targets.find((r) => head >= r.from && head <= r.to);
+                    if (currentBlock) {
+                        const isOpeningFence = line.from === currentBlock.from;
+                        const prevLine = state.doc.line(line.number - 1);
+                        const prevBlock = targets.find(
+                            (r) =>
+                                r.to !== currentBlock.to &&
+                                ((prevLine.to >= r.from && prevLine.to <= r.to) ||
+                                    (prevLine.from >= r.from && prevLine.from <= r.to))
+                        );
+
+                        // Adjacent blocks: step cleanly to the end of the previous block instead of skipping it.
+                        if (isOpeningFence && prevBlock) {
+                            const scroller = view.dom.closest('.overflow-y-auto') as HTMLElement | null;
+                            const beforeTop = scroller?.scrollTop ?? null;
+                            guardingSelection = true;
+                            try {
+                                view.dispatch({
+                                    selection: { anchor: prevBlock.to },
+                                    scrollIntoView: false,
+                                    userEvent: 'select.byKeyboard',
+                                });
+                                view.focus();
+                                if (scroller && beforeTop !== null) scroller.scrollTop = beforeTop;
+                            } finally {
+                                queueMicrotask(() => {
+                                    guardingSelection = false;
+                                });
+                            }
+                            return true;
+                        }
+                        return false;
+                    }
+
+                    const prevLine = state.doc.line(line.number - 1);
                     const targetBlock = targets.find(
                         (r) =>
                             !selectionTouches(state, r.from, r.to) &&
@@ -1040,7 +1145,7 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
                     );
                     if (!targetBlock) return false;
 
-                    const curCoords = view.coordsAtPos(main.head);
+                    const curCoords = view.coordsAtPos(head);
                     const lineStartCoords = view.coordsAtPos(line.from);
                     if (
                         curCoords &&

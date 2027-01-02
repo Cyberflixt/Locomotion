@@ -1,11 +1,11 @@
 # LocoMotion
 An intuitive organization tool with a nested list view based on a database.
 
-### - To Run
+## - Launch
 
   
 > ./start.sh
-### - To Build
+## - Testing Build
 
 First install packages
 
@@ -15,3 +15,6 @@ Rebuild changes
 
 > npm run build
 
+### - Production
+
+> npx electron-builder

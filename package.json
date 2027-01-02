@@ -1,6 +1,11 @@
 {
     "name": "Locomotion",
     "version": "0.1.0",
+    "author": {
+        "name": "Cyberflixt",
+        "email": "null@null.null",
+        "url": "https://github.com/Cyberflixt/Locomotion"
+    },
     "private": true,
     "main": "dist-electron/main.js",
     "scripts": {
