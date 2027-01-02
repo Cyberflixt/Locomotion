@@ -6,6 +6,7 @@
         "email": "null@null.null",
         "url": "https://github.com/Cyberflixt/Locomotion"
     },
+    "description": "Locomotion is a local-first note-taking and organization tool that stores your notes as plain-text Markdown files on your own device. It can create intuite tree-task (nested tables) for progress tracking and more.",
     "private": true,
     "main": "dist-electron/main.js",
     "scripts": {
@@ -48,5 +49,26 @@
     },
     "allowScripts": {
         "better-sqlite3@11.10.0": true
+    },
+    "build": {
+        "appId": "com.cyberflixt.locomotion",
+        "productName": "Locomotion",
+        "directories": {
+            "output": "dist-release"
+        },
+        "files": [
+            "dist/**/*",
+            "dist-electron/**/*",
+            "package.json"
+        ],
+        "asarUnpack": [
+            "**/*.node"
+        ],
+        "linux": {
+            "target": [
+                "AppImage",
+                "dir"
+            ]
+        }
     }
 }

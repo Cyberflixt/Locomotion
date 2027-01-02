@@ -768,8 +768,8 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
             const events = update.transactions.map((tr) => tr.annotation(Transaction.userEvent));
             const prevCoords = update.view.coordsAtPos(prev);
             const nextCoords = update.view.coordsAtPos(next);
-            (window as unknown as { debugLog?: { log: (...a: unknown[]) => void } })
-                .debugLog?.log('BIG_JUMP', { prev, next, events, prevCoords, nextCoords });
+            //(window as unknown as { debugLog?: { log: (...a: unknown[]) => void } })
+            //    .debugLog?.log('BIG_JUMP', { prev, next, events, prevCoords, nextCoords });
         }
     });
 
@@ -951,13 +951,13 @@ export function createLivePreviewExtension(callbacks: LivePreviewCallbacks): Ext
                 view.requestMeasure();
                 const hitPos = view.posAtCoords({ x: event.clientX, y: event.clientY });
                 const hitCoords = hitPos !== null ? view.coordsAtPos(hitPos) : null;
-                (window as unknown as { debugLog?: { log: (...a: unknown[]) => void } })
+                /*(window as unknown as { debugLog?: { log: (...a: unknown[]) => void } })
                     .debugLog?.log('CLICK_HIT', {
                         clientY: event.clientY,
                         hitPos,
                         hitTop: hitCoords?.top ?? null,
                         deltaY: hitCoords ? event.clientY - hitCoords.top : null,
-                    });
+                    });*/
             }
             return false;
         },
