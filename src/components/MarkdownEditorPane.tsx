@@ -25,6 +25,8 @@ import type { DocEntry } from '../types';
 interface MarkdownEditorPaneProps {
     entry: DocEntry;
     allEntries: DocEntry[];
+    reopenToken?: number;
+    savedCaretRef?: React.MutableRefObject<Map<string, number>>;
     onOpenEntry: (relativePath: string) => void;
     onEntriesChanged: () => Promise<void>;
 }
@@ -78,6 +80,8 @@ function serializeMarkdownDoc(doc: ParsedDoc): string {
 export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
     entry,
     allEntries,
+    reopenToken,
+    savedCaretRef,
     onOpenEntry,
     onEntriesChanged,
 }) => {
@@ -209,7 +213,11 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
                         resolveMediaUrl: (rawPath) => window.db.resolveDocMediaUrl(rawPath),
                     }),
                     EditorView.updateListener.of((update) => {
-                        if (update.docChanged && !isSyncingDocRef.current && loadedPathRef.current === activeEntryPathRef.current) {
+                        const currentPath = activeEntryPathRef.current;
+                        if (update.selectionSet && loadedPathRef.current === currentPath) {
+                            savedCaretRef?.current.set(currentPath, update.state.selection.main.head);
+                        }
+                        if (update.docChanged && !isSyncingDocRef.current && loadedPathRef.current === currentPath) {
                             const nextBody = update.state.doc.toString();
                             scheduleSave({ ...docRef.current, body: nextBody });
                         }
@@ -266,15 +274,27 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
             setDoc(parsed);
 
             const view = cmViewRef.current;
-            if (view && view.state.doc.toString() !== parsed.body) {
-                isSyncingDocRef.current = true;
-                try {
-                    view.dispatch({
-                        changes: { from: 0, to: view.state.doc.length, insert: parsed.body },
-                    });
-                } finally {
-                    isSyncingDocRef.current = false;
+            if (view) {
+                if (view.state.doc.toString() !== parsed.body) {
+                    isSyncingDocRef.current = true;
+                    try {
+                        view.dispatch({
+                            changes: { from: 0, to: view.state.doc.length, insert: parsed.body },
+                        });
+                    } finally {
+                        isSyncingDocRef.current = false;
+                    }
                 }
+                const saved = savedCaretRef?.current.get(targetPath);
+                const anchor =
+                    saved !== undefined ? Math.max(0, Math.min(saved, view.state.doc.length)) : 0;
+                savedCaretRef?.current.set(targetPath, anchor);
+
+                view.dispatch({
+                    selection: { anchor },
+                    scrollIntoView: true,
+                });
+                view.focus();
                 requestAnimationFrame(() => view.requestMeasure());
             }
         });
@@ -349,6 +369,28 @@ export const MarkdownEditorPane: React.FC<MarkdownEditorPaneProps> = ({
             document.removeEventListener('keydown', onKey);
         };
     }, [menu, linkPickerTarget]);
+
+    const lastHandledReopenRef = useRef(reopenToken ?? 0);
+
+    useEffect(() => {
+        const token = reopenToken ?? 0;
+        if (token === lastHandledReopenRef.current) return;
+        lastHandledReopenRef.current = token;
+
+        const view = cmViewRef.current;
+        if (!view) return;
+
+        const saved = savedCaretRef?.current.get(entry.relativePath);
+        const anchor =
+            saved !== undefined ? Math.max(0, Math.min(saved, view.state.doc.length)) : 0;
+
+        view.dispatch({
+            selection: { anchor },
+            scrollIntoView: true,
+        });
+        view.focus();
+        requestAnimationFrame(() => view.requestMeasure());
+    }, [reopenToken, entry.relativePath, savedCaretRef]);
 
     useLayoutEffect(() => {
         if (!menu || !menuRef.current) {

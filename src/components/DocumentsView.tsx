@@ -107,6 +107,9 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
     const contextMenuRef = useRef<HTMLDivElement>(null);
     const resizingRef = useRef(false);
 
+    const caretByPathRef = useRef<Map<string, number>>(new Map<string, number>());
+    const [reopenToken, setReopenToken] = useState(0);
+
     const refreshEntries = useCallback(async () => {
         try {
             const list = await window.db.listDocs();
@@ -288,13 +291,32 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
 
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
+            if (prompt || contextMenu || sortMenuOpen || renamingPath) return;
+
+            if (
+                e.ctrlKey &&
+                e.shiftKey &&
+                !e.altKey &&
+                !e.metaKey &&
+                e.key.toLowerCase() === 'e'
+            ) {
+                e.preventDefault();
+                setContextMenu(null);
+                setSortMenuOpen(false);
+                treeContainerRef.current?.focus();
+                if (!focusedPath && visibleEntries.length > 0) {
+                    setFocusedPath(selectedPath ?? visibleEntries[0].relativePath);
+                }
+                return;
+            }
+
             const active = document.activeElement;
             const isTyping =
                 active instanceof HTMLInputElement ||
                 active instanceof HTMLTextAreaElement ||
                 (active instanceof HTMLElement && active.isContentEditable);
 
-            if (isTyping || prompt || contextMenu || sortMenuOpen || renamingPath) return;
+            if (isTyping) return;
 
             if (e.key === 'F2') {
                 const target = focusedEntry ?? selectedEntry;
@@ -348,6 +370,8 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
                 setSelectedPath(focusedEntry.relativePath);
                 if (focusedEntry.kind === 'folder') {
                     toggleFolder(focusedEntry.relativePath);
+                } else if (focusedEntry.relativePath === activeDocPath) {
+                    setReopenToken((n) => n + 1);
                 } else {
                     setActiveDocPath(focusedEntry.relativePath);
                 }
@@ -770,6 +794,8 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({ project, onOpenSet
                 <MarkdownEditorPane
                     entry={activeDocEntry}
                     allEntries={entries}
+                    reopenToken={reopenToken}
+                    savedCaretRef={caretByPathRef}
                     onOpenEntry={(rel) => {
                         setSelectedPath(rel);
                         setActiveDocPath(rel);
